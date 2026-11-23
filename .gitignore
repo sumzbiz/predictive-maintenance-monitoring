@@ -1,0 +1,85 @@
+# ============================================================
+# PMIMS .gitignore
+# Written BEFORE the first commit so no secret can ever be committed.
+# ============================================================
+
+# ---- Secrets & credentials (NEVER commit) ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.ppk
+credentials
+credentials.json
+.aws/
+*secret*.json
+*.kubeconfig
+alertmanager/secrets/
+monitoring/alertmanager/*.secret.yml
+
+# ---- Terraform ----
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+crash.log
+crash.*.log
+*.tfvars
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+*.tfplan
+tfplan*
+
+# ---- Data & ML artefacts (large / regenerable) ----
+data/
+mlruns/
+mlartifacts/
+mlflow.db
+models/*.joblib
+models/*.pkl
+*.parquet
+*.feather
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.ipynb_checkpoints/
+
+# ---- Node / misc tooling ----
+node_modules/
+
+# ---- Runtime logs & outputs ----
+logs/
+*.log
+remediation-audit*.jsonl
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# ---- Claude Code local settings (may contain machine-specific paths) ----
+.claude/settings.local.json

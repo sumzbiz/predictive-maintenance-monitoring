@@ -1,0 +1,175 @@
+# =====================================================================
+# PMIMS Makefile – the single entry point for every workflow.
+# Run from Linux / macOS / WSL Ubuntu   (Windows: open WSL, cd /mnt/d/predict)
+# `make` or `make help` lists every target.
+# =====================================================================
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+.DEFAULT_GOAL := help
+
+# ---- Configuration (override on the command line: make plan AWS_REGION=us-east-1) ----
+PY          ?= python3
+VENV        ?= .venv
+BIN         := $(VENV)/bin
+AWS_PROFILE ?= pmims
+AWS_REGION  ?= ap-south-1
+export AWS_PROFILE AWS_REGION
+
+TF_BOOTSTRAP := infra/bootstrap
+TF_ENV       := infra/envs/dev
+COMPOSE_LOCAL := docker compose --env-file .env -f docker-compose.local.yml
+
+# Helper: fail with a friendly message if a file from a later phase is missing.
+#   $(call need,<path>,<phase number>)
+define need
+	@test -e $(1) || { echo "'$(1)' does not exist yet - it is delivered in Phase $(2)."; exit 1; }
+endef
+
+# Helper: ask for an explicit typed confirmation before dangerous actions.
+#   $(call confirm,<word>,<message>)
+define confirm
+	@read -r -p "$(2) Type '$(1)' to continue: " ans && [ "$$ans" = "$(1)" ] || { echo "Aborted."; exit 1; }
+endef
+
+.PHONY: help
+help: ## Show this help
+	@echo "PMIMS - Predictive Maintenance & Infrastructure Monitoring System"
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+# ---------------------------------------------------------------------
+# Developer setup & quality checks
+# ---------------------------------------------------------------------
+.PHONY: setup lint fmt test secrets-scan check
+setup: $(BIN)/activate .env ## Create .venv, install dev tools and git hooks
+	$(BIN)/pre-commit install --install-hooks
+	@echo "Setup done. Activate with: source $(VENV)/bin/activate"
+
+$(BIN)/activate: requirements-dev.txt
+	@# Ubuntu ships venv support separately: if this fails, run `sudo apt install python3-venv`.
+	$(PY) -m venv $(VENV) || { rm -rf $(VENV); \
+		echo "ERROR: python venv support missing. Run: sudo apt install python3-venv"; exit 1; }
+	$(BIN)/pip install --quiet --upgrade pip
+	$(BIN)/pip install --quiet -r requirements-dev.txt
+	@touch $@
+
+.env:
+	@cp .env.example .env
+	@echo "Created .env from .env.example - fill in your values (never commit it)."
+
+lint: $(BIN)/activate ## Run every pre-commit hook on all files
+	$(BIN)/pre-commit run --all-files
+
+fmt: $(BIN)/activate ## Auto-format Python and Terraform
+	$(BIN)/ruff format .
+	$(BIN)/ruff check --fix .
+	@command -v terraform >/dev/null && terraform fmt -recursive infra 2>/dev/null || true
+
+test: $(BIN)/activate ## Run unit tests with coverage
+	@if [ -d tests ] && ls tests/*.py >/dev/null 2>&1; then \
+		$(BIN)/pytest --cov=services --cov-report=term-missing; \
+	else echo "No tests yet (they arrive with Phase 1+)."; fi
+
+secrets-scan: $(BIN)/activate ## Scan the FULL git history for secrets (gitleaks)
+	$(BIN)/pre-commit run gitleaks-history --hook-stage manual
+
+check: lint test secrets-scan ## Everything CI runs locally
+
+# ---------------------------------------------------------------------
+# Local stack (Phase 1)
+# ---------------------------------------------------------------------
+.PHONY: local-up local-down local-status local-logs
+local-up: .env ## Start the whole system locally (simulated targets)
+	$(call need,docker-compose.local.yml,1)
+	$(COMPOSE_LOCAL) up -d --build
+	@echo "Grafana: http://localhost:3000   Prometheus: http://localhost:9090"
+
+local-down: ## Stop the local stack (keeps volumes)
+	$(call need,docker-compose.local.yml,1)
+	$(COMPOSE_LOCAL) down
+
+local-status: ## Show containers and Prometheus target health
+	$(call need,scripts/check_targets.py,1)
+	$(COMPOSE_LOCAL) ps
+	$(PY) scripts/check_targets.py
+
+local-logs: ## Follow logs of the local stack
+	$(COMPOSE_LOCAL) logs -f --tail=100
+
+# ---------------------------------------------------------------------
+# Chaos & data (Phase 2)   e.g. make chaos SCENARIO=disk_fill TARGET=target-1
+# ---------------------------------------------------------------------
+SCENARIO ?= disk_fill
+TARGET   ?= target-1
+.PHONY: chaos data-gen
+chaos: ## Run one chaos scenario (SCENARIO=disk_fill|memory_leak|cpu_spike|service_crash TARGET=...)
+	$(call need,chaos/run.py,2)
+	$(PY) chaos/run.py --scenario $(SCENARIO) --target $(TARGET)
+
+data-gen: ## Generate hours of labelled training data locally
+	$(call need,chaos/generate_dataset.py,2)
+	$(PY) chaos/generate_dataset.py
+
+# ---------------------------------------------------------------------
+# ML (Phase 3)
+# ---------------------------------------------------------------------
+.PHONY: train
+train: ## Train + evaluate models, log to MLflow, promote if better
+	$(call need,services/ml-service/train.py,3)
+	$(PY) services/ml-service/train.py
+
+# ---------------------------------------------------------------------
+# End-to-end (Phase 4)
+# ---------------------------------------------------------------------
+.PHONY: e2e-local
+e2e-local: ## Chaos -> prediction -> alert -> remediation log, locally
+	$(call need,scripts/e2e.sh,4)
+	bash scripts/e2e.sh local
+
+# ---------------------------------------------------------------------
+# AWS (Phase 5) - apply/destroy always ask for typed confirmation
+# ---------------------------------------------------------------------
+.PHONY: tf-bootstrap plan apply deploy smoke destroy destroy-bootstrap
+tf-bootstrap: ## Create the remote-state S3 bucket + DynamoDB lock table
+	$(call need,$(TF_BOOTSTRAP)/main.tf,5)
+	terraform -chdir=$(TF_BOOTSTRAP) init
+	terraform -chdir=$(TF_BOOTSTRAP) plan -out=tfplan
+	$(call confirm,apply,This creates AWS resources (state bucket + lock table).)
+	terraform -chdir=$(TF_BOOTSTRAP) apply tfplan
+
+plan: ## terraform plan for envs/dev (writes tfplan)
+	$(call need,$(TF_ENV)/main.tf,5)
+	terraform -chdir=$(TF_ENV) init
+	terraform -chdir=$(TF_ENV) plan -out=tfplan
+
+apply: ## Apply the saved plan (asks for confirmation)
+	$(call need,$(TF_ENV)/tfplan,5)
+	$(call confirm,apply,This creates/changes PAID AWS resources.)
+	terraform -chdir=$(TF_ENV) apply tfplan
+
+deploy: ## Provision AWS (plan+apply) and deploy the stacks
+	$(call need,scripts/deploy.sh,5)
+	bash scripts/deploy.sh
+
+smoke: ## Smoke-test the AWS deployment
+	$(call need,scripts/smoke.sh,5)
+	bash scripts/smoke.sh
+
+destroy: ## Tear down ALL dev AWS resources (asks for confirmation)
+	$(call need,$(TF_ENV)/main.tf,5)
+	$(call confirm,destroy,This DELETES every PMIMS resource in envs/dev.)
+	terraform -chdir=$(TF_ENV) destroy -auto-approve
+	@echo "Done. Remote state (bootstrap) is kept; remove it with 'make destroy-bootstrap'."
+
+destroy-bootstrap: ## Delete the remote-state bucket + lock table (after destroy)
+	$(call need,$(TF_BOOTSTRAP)/main.tf,5)
+	$(call confirm,destroy,This DELETES the Terraform state bucket and lock table.)
+	terraform -chdir=$(TF_BOOTSTRAP) destroy -auto-approve
+
+# ---------------------------------------------------------------------
+# Housekeeping
+# ---------------------------------------------------------------------
+.PHONY: clean
+clean: ## Remove caches (keeps .venv, data/ and .env)
+	find . -type d \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache \) -prune -exec rm -rf {} +
+	rm -f .coverage coverage.xml

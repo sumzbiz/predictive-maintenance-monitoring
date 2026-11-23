@@ -1,0 +1,20 @@
+# Repo-wide tool configuration (each service has its own requirements.txt / Dockerfile).
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["notebooks/.ipynb_checkpoints"]
+
+[tool.ruff.lint]
+# E/W pycodestyle, F pyflakes, I isort, B bugbear, UP pyupgrade, S bandit (security), SIM simplify
+select = ["E", "W", "F", "I", "B", "UP", "S", "SIM"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]          # assert is fine in tests
+"**/tests/**" = ["S101"]
+"notebooks/**" = ["S101", "E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
