@@ -1,0 +1,7 @@
+# Force LF line endings: the repo is edited on Windows but runs on Linux
+# (WSL, Docker, EC2, GitHub Actions). CRLF breaks shell scripts and user_data.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ipynb text eol=lf
