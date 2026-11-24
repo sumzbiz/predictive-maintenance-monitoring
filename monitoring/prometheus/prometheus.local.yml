@@ -1,0 +1,69 @@
+# Prometheus configuration - LOCAL simulation (docker-compose.local.yml).
+# Targets are containers; recording rules in rules/local/ turn their metrics into the same
+# normalised per-host series (pmims:*) that the AWS rules produce from real hosts.
+
+global:
+  scrape_interval: 15s       # how often raw metrics are collected
+  evaluation_interval: 30s   # how often recording + alert rules run (for: 1m = 2 evaluations)
+  external_labels:
+    env: local
+
+rule_files:
+  - /etc/prometheus/rules/common/*.yml   # alert rules shared by local and AWS
+  - /etc/prometheus/rules/env/*.yml      # environment-specific recording rules
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # ---- The application on each (simulated) host ----
+  - job_name: sample-app
+    static_configs:
+      - targets: ["target-1-app:8000"]
+        labels: { host: target-1 }
+      - targets: ["target-2-app:8000"]
+        labels: { host: target-2 }
+
+  # ---- Node exporter per simulated host (used locally for the /data disk only) ----
+  - job_name: node
+    static_configs:
+      - targets: ["target-1-node-exporter:9100"]
+        labels: { host: target-1 }
+      - targets: ["target-2-node-exporter:9100"]
+        labels: { host: target-2 }
+
+  # ---- cAdvisor: per-container CPU / memory (one instance sees all local containers) ----
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      # Keep only PMIMS containers and only the series we actually use (saves memory).
+      - source_labels: [container_label_pmims_project]
+        regex: pmims
+        action: keep
+      - source_labels: [__name__]
+        regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|memory_usage_bytes|memory_rss|spec_memory_limit_bytes|spec_cpu_quota|spec_cpu_period|oom_events_total|last_seen|start_time_seconds|network_receive_bytes_total|network_transmit_bytes_total)
+        action: keep
+
+  # ---- PMIMS platform services ----
+  - job_name: ml-service
+    static_configs:
+      - targets: ["ml-service:8000"]
+
+  - job_name: remediation-service
+    static_configs:
+      - targets: ["remediation-service:8000"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
