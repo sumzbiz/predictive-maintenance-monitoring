@@ -11,10 +11,20 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "SIM"]
 ignore = []
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]          # assert is fine in tests
+"tests/**" = ["S101", "S311"]  # assert and non-crypto random are fine in tests
 "**/tests/**" = ["S101"]
 "notebooks/**" = ["S101", "E402"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Service folders contain dashes, so put them on sys.path instead of installing them.
+pythonpath = [
+  "services/sample-app",
+  "services/ml-service",
+  "services/remediation-service",
+  "services/loadgen",
+]
+
+[tool.coverage.run]
+source = ["sample_app", "ml_service", "remediation_service", "loadgen"]

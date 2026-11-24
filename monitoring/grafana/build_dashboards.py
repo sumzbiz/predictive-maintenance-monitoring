@@ -1,0 +1,208 @@
+"""Generate the PMIMS Grafana dashboards as JSON ("dashboards as code").
+
+Writing Grafana JSON by hand is long and error-prone, so the dashboards are described here
+with a few small helper functions and written to monitoring/grafana/dashboards/*.json, which
+Grafana loads through provisioning.  Re-run after editing:
+
+    python3 monitoring/grafana/build_dashboards.py
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+OUT_DIR = Path(__file__).parent / "dashboards"
+PROM = {"type": "prometheus", "uid": "prometheus"}
+LOKI = {"type": "loki", "uid": "loki"}
+HOST_FILTER = 'host=~"$host"'
+
+
+def target(expr: str, legend: str = "{{host}}", ref: str = "A") -> dict:
+    return {"datasource": PROM, "expr": expr, "legendFormat": legend, "refId": ref}
+
+
+def timeseries(title: str, targets: list[dict], unit: str, grid: dict, **opts) -> dict:
+    """A time-series panel. `grid` = position {x, y, w, h} on Grafana's 24-column grid."""
+    defaults: dict = {"unit": unit, "custom": {"lineWidth": 2, "fillOpacity": 10}}
+    if "max" in opts:
+        defaults["max"] = opts["max"]
+        defaults["min"] = 0
+    if "thresholds" in opts:
+        defaults["thresholds"] = {"mode": "absolute", "steps": opts["thresholds"]}
+        defaults["custom"]["thresholdsStyle"] = {"mode": "line+area"}
+    return {
+        "type": "timeseries",
+        "title": title,
+        "datasource": PROM,
+        "gridPos": grid,
+        "targets": targets,
+        "fieldConfig": {"defaults": defaults, "overrides": []},
+        "options": {"legend": {"displayMode": "list", "placement": "bottom"}},
+        "description": opts.get("description", ""),
+    }
+
+
+def stat(title: str, expr: str, grid: dict, unit: str = "none", mappings=None, steps=None):
+    return {
+        "type": "stat",
+        "title": title,
+        "datasource": PROM,
+        "gridPos": grid,
+        "targets": [target(expr)],
+        "fieldConfig": {
+            "defaults": {
+                "unit": unit,
+                "mappings": mappings or [],
+                "thresholds": {
+                    "mode": "absolute",
+                    "steps": steps or [{"color": "green", "value": None}],
+                },
+            },
+            "overrides": [],
+        },
+        "options": {"colorMode": "background", "graphMode": "none", "textMode": "value_and_name"},
+    }
+
+
+def red_amber_green(amber: float, red: float) -> list[dict]:
+    return [
+        {"color": "green", "value": None},
+        {"color": "orange", "value": amber},
+        {"color": "red", "value": red},
+    ]
+
+
+def host_variable() -> dict:
+    return {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": PROM,
+        "query": {"query": "label_values(pmims:app_up, host)", "refId": "host"},
+        "definition": "label_values(pmims:app_up, host)",
+        "refresh": 2,
+        "multi": True,
+        "includeAll": True,
+        "current": {"selected": True, "text": "All", "value": "$__all"},
+    }
+
+
+def dashboard(uid: str, title: str, panels: list[dict], tags: list[str]) -> dict:
+    for i, panel in enumerate(panels, start=1):
+        panel["id"] = i
+    return {
+        "uid": uid,
+        "title": title,
+        "tags": tags,
+        "timezone": "browser",
+        "schemaVersion": 39,
+        "version": 1,
+        "editable": False,
+        "refresh": "15s",
+        "time": {"from": "now-1h", "to": "now"},
+        "templating": {"list": [host_variable()]},
+        "panels": panels,
+    }
+
+
+def overview() -> dict:
+    up_mapping = [
+        {"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}}},
+        {"type": "value", "options": {"1": {"text": "UP", "color": "green"}}},
+    ]
+    up_steps = [{"color": "red", "value": None}, {"color": "green", "value": 1}]
+    pct = red_amber_green(0.8, 0.95)
+    panels = [
+        stat(
+            "App status",
+            f"pmims:app_up{{{HOST_FILTER}}}",
+            {"x": 0, "y": 0, "w": 8, "h": 4},
+            mappings=up_mapping,
+            steps=up_steps,
+        ),
+        stat("Scrape targets up", "sum(up)", {"x": 8, "y": 0, "w": 4, "h": 4}),
+        stat(
+            "Scrape targets down",
+            "count(up == 0) or vector(0)",
+            {"x": 12, "y": 0, "w": 4, "h": 4},
+            steps=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+        ),
+        stat(
+            "Firing alerts",
+            'count(ALERTS{alertstate="firing"}) or vector(0)',
+            {"x": 16, "y": 0, "w": 8, "h": 4},
+            steps=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+        ),
+        timeseries(
+            "CPU utilisation",
+            [target(f"pmims:cpu_utilisation:ratio{{{HOST_FILTER}}}")],
+            "percentunit",
+            {"x": 0, "y": 4, "w": 8, "h": 8},
+            max=1,
+            thresholds=pct,
+            description="CPU used / CPU available to the host (normalised 0-1)",
+        ),
+        timeseries(
+            "Memory utilisation",
+            [target(f"pmims:memory_utilisation:ratio{{{HOST_FILTER}}}")],
+            "percentunit",
+            {"x": 8, "y": 4, "w": 8, "h": 8},
+            max=1,
+            thresholds=pct,
+            description="Working-set memory / memory limit of the host",
+        ),
+        timeseries(
+            "Disk utilisation",
+            [target(f"pmims:disk_utilisation:ratio{{{HOST_FILTER}}}")],
+            "percentunit",
+            {"x": 16, "y": 4, "w": 8, "h": 8},
+            max=1,
+            thresholds=pct,
+            description="Used / total size of the host data disk",
+        ),
+        timeseries(
+            "Request rate",
+            [target(f"pmims:http_requests:rate1m{{{HOST_FILTER}}}")],
+            "reqps",
+            {"x": 0, "y": 12, "w": 8, "h": 8},
+        ),
+        timeseries(
+            "Error ratio (5xx)",
+            [target(f"pmims:http_error_ratio:rate1m{{{HOST_FILTER}}}")],
+            "percentunit",
+            {"x": 8, "y": 12, "w": 8, "h": 8},
+            thresholds=red_amber_green(0.05, 0.2),
+        ),
+        timeseries(
+            "Latency p95",
+            [target(f"pmims:http_latency_p95:seconds{{{HOST_FILTER}}}")],
+            "s",
+            {"x": 16, "y": 12, "w": 8, "h": 8},
+        ),
+        {
+            "type": "logs",
+            "title": "Application logs",
+            "datasource": LOKI,
+            "gridPos": {"x": 0, "y": 20, "w": 24, "h": 9},
+            "targets": [
+                {"datasource": LOKI, "expr": f'{{role="app", {HOST_FILTER}}}', "refId": "A"}
+            ],
+            "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending"},
+        },
+    ]
+    return dashboard(
+        "pmims-overview", "PMIMS - Infrastructure Overview", panels, ["pmims", "infrastructure"]
+    )
+
+
+def main() -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for board in (overview(),):
+        path = OUT_DIR / f"{board['uid']}.json"
+        path.write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()

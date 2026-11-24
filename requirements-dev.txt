@@ -1,6 +1,12 @@
-# Developer tooling (installed into .venv by `make setup`).
-# Service runtime dependencies live in services/*/requirements.txt.
-pre-commit>=4.0,<5
-ruff>=0.8,<1
-pytest>=8,<9
-pytest-cov>=5,<7
+# Developer tooling (installed into .venv by `make setup`, and used by CI).
+# Service runtime dependencies are included so the unit tests can import the services.
+-r services/sample-app/requirements.txt
+-r services/ml-service/requirements.txt
+-r services/remediation-service/requirements.txt
+
+pre-commit==4.7.0
+ruff==0.17.6
+pytest==9.2.0
+pytest-cov==7.1.0
+httpx==0.28.1
+pyyaml==6.0.3

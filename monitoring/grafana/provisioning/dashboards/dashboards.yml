@@ -1,0 +1,12 @@
+# Load every dashboard JSON from /etc/grafana/dashboards into the "PMIMS" folder.
+apiVersion: 1
+
+providers:
+  - name: pmims
+    folder: PMIMS
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

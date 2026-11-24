@@ -1,0 +1,252 @@
+# =====================================================================
+# PMIMS - LOCAL stack: the whole system on one machine.
+#   make local-up      (= docker compose --env-file .env -f docker-compose.local.yml up -d --build)
+#
+# Two "hosts" (target-1, target-2) are simulated with containers:
+#   target-N-app            sample app, limited to 0.5 CPU and 256 MB RAM (its "machine size")
+#   target-N-node-exporter  reports the host's /data disk (a 256 MB tmpfs volume = its "disk")
+# cAdvisor reports per-container CPU and memory; recording rules map both onto `host`.
+# All ports are bound to 127.0.0.1 only.
+# =====================================================================
+name: pmims-local
+
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+# Shared definition of a simulated target's application container.
+x-target-app: &target-app
+  build: ./services/sample-app
+  image: pmims/sample-app:local
+  mem_limit: 256m
+  cpus: 0.5
+  restart: unless-stopped
+  logging: *default-logging
+
+x-node-exporter: &node-exporter
+  image: prom/node-exporter:v1.9.1
+  command:
+    # Only report real data mounts, not the container's own /etc, /proc, ... bind mounts.
+    - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|etc|run)($|/)
+  restart: unless-stopped
+  logging: *default-logging
+
+services:
+  # ------------------------------------------------------------------
+  # Simulated target hosts
+  # ------------------------------------------------------------------
+  target-1-app:
+    <<: *target-app
+    container_name: pmims-target-1-app
+    environment: { PMIMS_HOST: target-1 }
+    labels: { pmims.project: pmims, pmims.host: target-1, pmims.role: app }
+    volumes: [target1-data:/data]
+    ports: ["127.0.0.1:8001:8000"]
+
+  target-1-node-exporter:
+    <<: *node-exporter
+    container_name: pmims-target-1-node-exporter
+    labels: { pmims.project: pmims, pmims.host: target-1, pmims.role: node-exporter }
+    volumes: [target1-data:/data:ro]
+
+  target-2-app:
+    <<: *target-app
+    container_name: pmims-target-2-app
+    environment: { PMIMS_HOST: target-2 }
+    labels: { pmims.project: pmims, pmims.host: target-2, pmims.role: app }
+    volumes: [target2-data:/data]
+    ports: ["127.0.0.1:8002:8000"]
+
+  target-2-node-exporter:
+    <<: *node-exporter
+    container_name: pmims-target-2-node-exporter
+    labels: { pmims.project: pmims, pmims.host: target-2, pmims.role: node-exporter }
+    volumes: [target2-data:/data:ro]
+
+  cadvisor:
+    # >= v0.54 is required: older versions cannot read containers when Docker uses the
+    # containerd image store ("failed to identify the read-write layer ID"), which is the
+    # default in Docker Desktop / Engine 29. Images moved from gcr.io to ghcr.io at v0.54.
+    image: ghcr.io/google/cadvisor:v0.60.6
+    container_name: pmims-cadvisor
+    privileged: true   # needed to read cgroup stats of other containers
+    devices: [/dev/kmsg]
+    # cAdvisor asks Docker's containerd about each container. Bind mounts such as /var/run are
+    # resolved where `docker compose` runs: with Docker Desktop + WSL that is the Ubuntu distro,
+    # whose own containerd does not know Desktop's containers ("NotFound in namespace moby").
+    # With the host PID namespace, /proc/1/root is the engine host's real root filesystem
+    # (Docker Desktop VM or a native Linux host), so this socket path works in both cases.
+    pid: host
+    command:
+      - --containerd=/proc/1/root/run/containerd/containerd.sock
+      - --docker_only=true
+      - --housekeeping_interval=10s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=pmims.project,pmims.host,pmims.role
+      - --disable_metrics=percpu,sched,tcp,udp,disk,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl,advtcp,process,perf_event,memory_numa
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    labels: { pmims.project: pmims, pmims.role: cadvisor }
+    ports: ["127.0.0.1:8081:8080"]   # 8081 on the host: 8080 is often taken (e.g. Jenkins)
+    restart: unless-stopped
+    logging: *default-logging
+
+  loadgen:
+    build: ./services/loadgen
+    image: pmims/loadgen:local
+    container_name: pmims-loadgen
+    environment:
+      TARGETS: http://target-1-app:8000,http://target-2-app:8000
+      BASE_RPS: "5"
+      PERIOD_SECONDS: "1800"
+    labels: { pmims.project: pmims, pmims.role: loadgen }
+    depends_on: [target-1-app, target-2-app]
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ------------------------------------------------------------------
+  # Monitoring server
+  # ------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: pmims-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle   # allows `curl -X POST :9090/-/reload` after config edits
+    volumes:
+      - ./monitoring/prometheus/prometheus.local.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/rules/common:/etc/prometheus/rules/common:ro
+      - ./monitoring/prometheus/rules/local:/etc/prometheus/rules/env:ro
+      - prometheus-data:/prometheus
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:9090:9090"]
+    restart: unless-stopped
+    logging: *default-logging
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    container_name: pmims-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.local.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:9093:9093"]
+    restart: unless-stopped
+    logging: *default-logging
+
+  loki:
+    image: grafana/loki:3.5.3
+    container_name: pmims-loki
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:3100:3100"]
+    restart: unless-stopped
+    logging: *default-logging
+
+  promtail:
+    image: grafana/promtail:3.5.3
+    container_name: pmims-promtail
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./monitoring/promtail/promtail.local.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    depends_on: [loki]
+    restart: unless-stopped
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    container_name: pmims-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/pmims-overview.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus, loki]
+    restart: unless-stopped
+    logging: *default-logging
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.22.1
+    container_name: pmims-mlflow
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=2
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --serve-artifacts
+    volumes: [mlflow-data:/mlflow]
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:5000:5000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    logging: *default-logging
+
+  ml-service:
+    build: ./services/ml-service
+    image: pmims/ml-service:local
+    container_name: pmims-ml-service
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:8010:8000"]
+    depends_on: [prometheus, mlflow]
+    restart: unless-stopped
+    logging: *default-logging
+
+  remediation-service:
+    build: ./services/remediation-service
+    image: pmims/remediation-service:local
+    container_name: pmims-remediation-service
+    environment:
+      DRY_RUN: ${DRY_RUN:-true}
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:8020:8000"]
+    restart: unless-stopped
+    logging: *default-logging
+
+volumes:
+  # Each simulated host's "disk": a size-limited tmpfs, shared by its app (writes) and its
+  # node-exporter (reports usage). 256 MB keeps disk-fill experiments fast and RAM-cheap.
+  target1-data:
+    driver: local
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=256m" }
+  target2-data:
+    driver: local
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=256m" }
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  grafana-data:
+  mlflow-data:

@@ -125,7 +125,7 @@ sequenceDiagram
 | Exhaustion forecast | **Holt linear trend (statsmodels) online; Prophet compared offline** | Disk/memory leaks are near-linear over short horizons; Holt is ~10x lighter than Prophet, which matters on a 2 GB t3.small. Prophet is evaluated in the notebook and can be switched on by config. Final choice confirmed by Phase 3 measurements. |
 | Failure classifier | **RandomForest (XGBoost compared)** | Handles non-linear interactions, robust to scaling, gives feature importances to explain *why*. Trained on labelled chaos windows. |
 | Experiment tracking | **MLflow** (sqlite backend + S3 artefacts) | Versioned models, metrics per run, "promote only if better" gate. |
-| Alerting on predictions | Prometheus rules on `pmims_*` metrics with `for: 2m` | Alert on *predicted* risk, and require ≥2 consecutive evaluations (eval interval 1 min) to cut false alarms. |
+| Alerting on predictions | Prometheus rules on `pmims_*` metrics with `for: 2m` | Alert on *predicted* risk; rules are evaluated every 30 s, so `for: 2m` means the condition must hold for 4 consecutive evaluations (the brief asks for ≥ 2), which cuts false alarms. |
 | Remediation transport | **AWS SSM Run Command** | No SSH port open, IAM-audited, every command logged in AWS. |
 | Remediation safety | **Allowlist + DRY_RUN=true + cooldown + audit log** | The service can only run 4 fixed actions; nothing real happens unless explicitly enabled. |
 | IaC | **Terraform** modules + S3/DynamoDB remote state | Declarative, reviewable plan before apply, locking prevents concurrent applies. |
@@ -305,6 +305,16 @@ monitoring server, and keeping it separate makes the EC2 `user_data` simple.
 
 ## 12. Development environment
 
-All commands run from **WSL Ubuntu** (`cd /mnt/d/predict`), which already has `make`, Docker
-Engine, Terraform, the AWS CLI and `gh`. `make setup` creates `.venv` and installs the
+All commands run from **WSL Ubuntu** (`cd /mnt/d/predict`), which has `make`, Docker,
+Terraform, the AWS CLI and `gh`. `make setup` creates `.venv` and installs the
 pre-commit hooks (both `pre-commit` and `pre-push` stages).
+
+Docker note: this machine has two Docker engines — Ubuntu's `docker.io` inside WSL and Docker
+Desktop. When Docker Desktop is running, its WSL integration takes over `/var/run/docker.sock`,
+so the stack runs on Docker Desktop's engine; otherwise on Ubuntu's. Either works, but keep
+using the same one, because each engine has its own containers and volumes (Prometheus data).
+The Compose/buildx CLI plugins are Ubuntu's packages, linked into `~/.docker/cli-plugins`
+so that `docker compose` works in both cases.
+cAdvisor runs with `pid: host` and reads Docker's containerd socket through `/proc/1/root/...`,
+the engine host's real root. Plain bind mounts would point at the WSL distro instead of the
+Docker Desktop VM, so this keeps it working on both engines and on EC2.

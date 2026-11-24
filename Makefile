@@ -40,7 +40,7 @@ help: ## Show this help
 # ---------------------------------------------------------------------
 # Developer setup & quality checks
 # ---------------------------------------------------------------------
-.PHONY: setup lint fmt test secrets-scan check
+.PHONY: setup lint fmt test test-docker validate-config dashboards secrets-scan check
 setup: $(BIN)/activate .env ## Create .venv, install dev tools and git hooks
 	$(BIN)/pre-commit install --install-hooks
 	@echo "Setup done. Activate with: source $(VENV)/bin/activate"
@@ -66,19 +66,41 @@ fmt: $(BIN)/activate ## Auto-format Python and Terraform
 	@command -v terraform >/dev/null && terraform fmt -recursive infra 2>/dev/null || true
 
 test: $(BIN)/activate ## Run unit tests with coverage
-	@if [ -d tests ] && ls tests/*.py >/dev/null 2>&1; then \
-		$(BIN)/pytest --cov=services --cov-report=term-missing; \
-	else echo "No tests yet (they arrive with Phase 1+)."; fi
+	$(BIN)/pytest --cov --cov-report=term-missing
+
+# Same tests in a throwaway container: needs only Docker (no local venv).
+test-docker: ## Run unit tests inside a python:3.12 container
+	docker run --rm -v "$(CURDIR)":/src -w /src $(PY_IMAGE) sh -c \
+		"pip install -q --root-user-action=ignore -r requirements-dev.txt && \
+		 python -m pytest -p no:cacheprovider --cov --cov-report=term-missing"
+
+PY_IMAGE      := python:3.12-slim-bookworm
+PROM_IMAGE    := prom/prometheus:v3.5.0
+AM_IMAGE      := prom/alertmanager:v0.28.1
+validate-config: ## Syntax-check Prometheus config/rules and Alertmanager config
+	docker run --rm -v "$(CURDIR)/monitoring":/m:ro --entrypoint promtool $(PROM_IMAGE) \
+		check rules $$(cd monitoring && find prometheus/rules -name '*.yml' | sed 's#^#/m/#')
+	docker run --rm -v "$(CURDIR)/monitoring":/m:ro \
+		-v "$(CURDIR)/monitoring/prometheus/rules/common":/etc/prometheus/rules/common:ro \
+		-v "$(CURDIR)/monitoring/prometheus/rules/local":/etc/prometheus/rules/env:ro \
+		--entrypoint promtool $(PROM_IMAGE) check config --syntax-only /m/prometheus/prometheus.local.yml
+	docker run --rm -v "$(CURDIR)/monitoring":/m:ro --entrypoint amtool $(AM_IMAGE) \
+		check-config /m/alertmanager/alertmanager.local.yml
+
+dashboards: ## Regenerate Grafana dashboard JSON from monitoring/grafana/build_dashboards.py
+	$(PY) monitoring/grafana/build_dashboards.py
 
 secrets-scan: $(BIN)/activate ## Scan the FULL git history for secrets (gitleaks)
 	$(BIN)/pre-commit run gitleaks-history --hook-stage manual
 
-check: lint test secrets-scan ## Everything CI runs locally
+check: lint test validate-config secrets-scan ## Everything CI runs locally
 
 # ---------------------------------------------------------------------
 # Local stack (Phase 1)
 # ---------------------------------------------------------------------
 .PHONY: local-up local-down local-status local-logs
+# Seconds local-status keeps retrying (rate() series need ~1 min of data after start-up).
+CHECK_RETRY ?= 180
 local-up: .env ## Start the whole system locally (simulated targets)
 	$(call need,docker-compose.local.yml,1)
 	$(COMPOSE_LOCAL) up -d --build
@@ -90,8 +112,8 @@ local-down: ## Stop the local stack (keeps volumes)
 
 local-status: ## Show containers and Prometheus target health
 	$(call need,scripts/check_targets.py,1)
-	$(COMPOSE_LOCAL) ps
-	$(PY) scripts/check_targets.py
+	$(COMPOSE_LOCAL) ps --format 'table {{.Name}}\t{{.Status}}'
+	$(PY) scripts/check_targets.py --retry $(CHECK_RETRY)
 
 local-logs: ## Follow logs of the local stack
 	$(COMPOSE_LOCAL) logs -f --tail=100
