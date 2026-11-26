@@ -238,6 +238,10 @@ On-demand Linux prices, ap-south-1:
 Free-tier credits may cover part of this. The point is that **you only pay while it is up**:
 `make destroy` after every demo. No NAT gateway and no interface endpoints by design.
 
+**Confirmed by the Phase 5 `terraform plan` (2026-11-27, 44 resources):** 2 × t3.micro +
+1 × t3.small, 3 public IPv4, 8 + 8 + 30 GB gp3 → **≈ $0.066/hour ≈ $48/month 24×7**, i.e.
+≈ $0.40–0.55 per 6–8 h working session. Approved by the owner before the first apply.
+
 **t3.small sizing note:** estimated steady-state memory on the monitoring server is
 ~1.3–1.6 GB (Prometheus ~300 MB, Grafana ~150, Loki ~150, MLflow ~200, ml-service ~400,
 Alertmanager + remediation ~100). That fits in 2 GB but tightly, so we add a 2 GB swap file,

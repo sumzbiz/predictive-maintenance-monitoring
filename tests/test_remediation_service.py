@@ -165,3 +165,40 @@ def test_local_executor_actions_use_fixed_names_and_commands():
     assert ex.run("scale_out_app", "target-1").ok
     assert ex.run("scale_out_app", "target-1").detail.endswith("(max. 1 replica)")
     assert not ex.run("unknown_action", "target-1").ok
+
+
+# ---- AWS SSM executor (fake boto3 client) --------------------------------------
+class FakeSsm:
+    def __init__(self, status="Success"):
+        self.sent = []
+        self.status = status
+
+    def send_command(self, **kwargs):
+        self.sent.append(kwargs)
+        return {"Command": {"CommandId": "cmd-1"}}
+
+    def get_command_invocation(self, CommandId, InstanceId):  # noqa: N803 - boto3 names
+        return {"Status": self.status, "StandardOutputContent": "freed_kb=42\n"}
+
+
+def test_aws_executor_sends_only_fixed_commands(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ssm = FakeSsm()
+    ex = executors.AwsSsmExecutor(client=ssm, wait_s=5)
+    ex._instances = {"target-1": "i-123"}
+    result = ex.run("restart_container", "target-1")
+    assert result.ok and result.detail.startswith("Success")
+    call = ssm.sent[0]
+    assert call["InstanceIds"] == ["i-123"]
+    assert call["DocumentName"] == "AWS-RunShellScript"
+    assert call["Parameters"]["commands"] == ["docker restart -t 10 pmims-app"]
+    assert "AWS-RunShellScript on target-1" in ex.describe("clean_old_logs", "target-1")
+
+
+def test_aws_executor_reports_failures_and_unknown_hosts(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ex = executors.AwsSsmExecutor(client=FakeSsm(status="Failed"), wait_s=5)
+    ex._instances = {"target-1": "i-123"}
+    assert not ex.run("clean_old_logs", "target-1").ok
+    unknown = ex.run("clean_old_logs", "target-9")  # no EC2 lookup in tests -> KeyError
+    assert not unknown.ok and "KeyError" in unknown.detail

@@ -1,0 +1,34 @@
+# Recording rules - AWS. The SAME normalised per-host series as rules/local/recording.yml, but
+# computed from node-exporter on real EC2 hosts instead of cAdvisor container metrics.
+# Downstream (ML service, dashboards, alerts) nothing changes between environments.
+#   CPU    = 1 - idle share of all CPUs of the host
+#   Memory = 1 - MemAvailable / MemTotal
+#   Disk   = usage of the host's /data filesystem (the app's data disk)
+#   OOM    = processes killed by the kernel OOM killer in the last minute
+
+groups:
+  - name: pmims-host-normalisation-aws
+    interval: 15s
+    rules:
+      - record: pmims:cpu_utilisation:ratio
+        expr: |
+          1 - avg by (host) (rate(node_cpu_seconds_total{job="node", mode="idle"}[1m]))
+
+      - record: pmims:memory_utilisation:ratio
+        expr: |
+          1 - (
+            max by (host) (node_memory_MemAvailable_bytes{job="node"})
+            /
+            max by (host) (node_memory_MemTotal_bytes{job="node"})
+          )
+
+      - record: pmims:oom_events:increase1m
+        expr: sum by (host) (increase(node_vmstat_oom_kill{job="node"}[1m]))
+
+      - record: pmims:disk_utilisation:ratio
+        expr: |
+          1 - (
+            max by (host) (node_filesystem_avail_bytes{job="node", mountpoint="/data"})
+            /
+            max by (host) (node_filesystem_size_bytes{job="node", mountpoint="/data"})
+          )

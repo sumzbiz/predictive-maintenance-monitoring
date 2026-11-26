@@ -1,0 +1,29 @@
+# Recording rules - APPLICATION series, identical in every environment (local and AWS).
+# They come from the sample app's own /metrics, so nothing differs between a container and an
+# EC2 host. Only the host-level series (CPU, memory, disk, OOM) need per-environment rules.
+
+groups:
+  - name: pmims-app-normalisation
+    interval: 15s
+    rules:
+      - record: pmims:app_up
+        expr: max by (host) (up{job="sample-app"})
+
+      - record: pmims:http_requests:rate1m
+        expr: sum by (host) (rate(http_requests_total{job="sample-app"}[1m]))
+
+      - record: pmims:http_error_ratio:rate1m
+        # 5xx share of requests; "or" returns 0 instead of no-data when there are no errors.
+        expr: |
+          (
+            sum by (host) (rate(http_requests_total{job="sample-app", status=~"5.."}[1m]))
+            or
+            0 * sum by (host) (rate(http_requests_total{job="sample-app"}[1m]))
+          )
+          /
+          clamp_min(sum by (host) (rate(http_requests_total{job="sample-app"}[1m])), 1e-9)
+
+      - record: pmims:http_latency_p95:seconds
+        expr: |
+          histogram_quantile(0.95,
+            sum by (host, le) (rate(http_request_duration_seconds_bucket{job="sample-app"}[1m])))

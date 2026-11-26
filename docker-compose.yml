@@ -1,0 +1,166 @@
+# =====================================================================
+# PMIMS - AWS monitoring server stack (deployed by `make deploy` -> deploy/monitoring-up.sh).
+# Variables come from /opt/pmims/current/.env, written by the deploy (never committed):
+#   ECR_REGISTRY, IMAGE_TAG, GRAFANA_ADMIN_USER/PASSWORD, LOADGEN_TARGETS, DRY_RUN, AWS_REGION
+#
+# Differences from docker-compose.local.yml:
+#   * no simulated targets / cAdvisor here: the targets are separate EC2 instances
+#   * images are pulled from ECR by immutable git-SHA tag
+#   * memory limits so everything fits the 2 GB t3.small (+2 GB swap)
+#   * remediation uses AWS SSM Run Command (no Docker socket, no SSH)
+#   * ports: Grafana 3000 and Loki 3100 are published (the security group restricts them to
+#     the operator IP / the targets); everything else only on 127.0.0.1
+# =====================================================================
+name: pmims
+
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus/prometheus.aws.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/rules/common:/etc/prometheus/rules/common:ro
+      - ./monitoring/prometheus/rules/aws:/etc/prometheus/rules/env:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    mem_limit: 450m
+    restart: unless-stopped
+    logging: *default-logging
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command:
+      - --config.file=/etc/alertmanager/generated/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./monitoring/alertmanager/generated:/etc/alertmanager/generated:ro
+      - ./monitoring/alertmanager/templates:/etc/alertmanager/templates:ro
+      - alertmanager-data:/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *default-logging
+
+  loki:
+    image: grafana/loki:3.5.3
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    ports: ["0.0.0.0:3100:3100"] # Promtail on the targets (security group: targets only)
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set by the deploy from SSM}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/pmims-predictions.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["0.0.0.0:3000:3000"] # security group: operator IP only
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.22.1
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=1
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --serve-artifacts
+    volumes: [mlflow-data:/mlflow]
+    ports: ["127.0.0.1:5000:5000"]
+    mem_limit: 384m
+    restart: unless-stopped
+    logging: *default-logging
+
+  ml-service:
+    image: ${ECR_REGISTRY}/pmims/ml-service:${IMAGE_TAG}
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MODEL_PATH: /models/production.joblib # shipped in the deploy bundle (models/)
+    volumes: [./models:/models:ro]
+    ports: ["127.0.0.1:8010:8000"]
+    depends_on: [prometheus]
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *default-logging
+
+  remediation-service:
+    image: ${ECR_REGISTRY}/pmims/remediation-service:${IMAGE_TAG}
+    container_name: pmims-remediation-service # same name as locally (dashboard log panel)
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    environment:
+      DRY_RUN: ${DRY_RUN:-true}
+      EXECUTOR: aws-ssm
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      KNOWN_HOSTS: target-1,target-2
+      COOLDOWN_SECONDS: "600"
+      MAX_ACTIONS_PER_HOUR: "6"
+      AUDIT_FILE: /var/log/pmims/remediation-audit.jsonl
+      APP_IMAGE: ${ECR_REGISTRY}/pmims/sample-app:${IMAGE_TAG}
+    volumes: [remediation-logs:/var/log/pmims]
+    ports: ["127.0.0.1:8020:8000"]
+    mem_limit: 160m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Ships this server's own container logs (remediation audit, ML service) to Loki.
+  promtail:
+    image: grafana/promtail:3.5.3
+    command: ["-config.file=/etc/promtail/promtail.yml", "-config.expand-env=true"]
+    environment:
+      LOKI_URL: http://loki:3100/loki/api/v1/push
+      PMIMS_HOST: monitoring
+    volumes:
+      - ./monitoring/promtail/promtail.aws.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+    mem_limit: 96m
+    restart: unless-stopped
+    logging: *default-logging
+
+  loadgen:
+    image: python:3.12-slim-bookworm
+    command: ["python", "-u", "/app/loadgen.py"]
+    environment:
+      TARGETS: ${LOADGEN_TARGETS:?set by the deploy}
+      BASE_RPS: "5"
+      PERIOD_SECONDS: "1800"
+    volumes: [./services/loadgen/loadgen.py:/app/loadgen.py:ro]
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *default-logging
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  grafana-data:
+  mlflow-data:
+  remediation-logs:
