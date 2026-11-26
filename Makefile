@@ -183,17 +183,24 @@ local-scale-in: ## Remove app replicas started by the scale_out_app remediation
 # AWS (Phase 5) - apply/destroy always ask for typed confirmation
 # ---------------------------------------------------------------------
 .PHONY: tf-bootstrap plan apply deploy smoke destroy destroy-bootstrap
+# State bucket name contains the account id (bucket names are global).
+TF_STATE_BUCKET = pmims-tfstate-$$(aws sts get-caller-identity --query Account --output text)-$(AWS_REGION)
+# Grafana is opened only to this /32: MY_IP_CIDR from .env, else the IPv4 AWS sees right now.
+OPERATOR_CIDR = $$(v=$$(grep -E '^MY_IP_CIDR=.+' .env 2>/dev/null | cut -d= -f2); \
+	[ -n "$$v" ] && echo "$$v" || echo "$$(curl -s -4 --max-time 10 https://checkip.amazonaws.com)/32")
+TF_INIT_ENV = terraform -chdir=$(TF_ENV) init -input=false -reconfigure -backend-config="bucket=$(TF_STATE_BUCKET)"
+
 tf-bootstrap: ## Create the remote-state S3 bucket + DynamoDB lock table
 	$(call need,$(TF_BOOTSTRAP)/main.tf,5)
-	terraform -chdir=$(TF_BOOTSTRAP) init
-	terraform -chdir=$(TF_BOOTSTRAP) plan -out=tfplan
+	terraform -chdir=$(TF_BOOTSTRAP) init -input=false
+	terraform -chdir=$(TF_BOOTSTRAP) plan -input=false -out=tfplan
 	$(call confirm,apply,This creates AWS resources (state bucket + lock table).)
 	terraform -chdir=$(TF_BOOTSTRAP) apply tfplan
 
 plan: ## terraform plan for envs/dev (writes tfplan)
 	$(call need,$(TF_ENV)/main.tf,5)
-	terraform -chdir=$(TF_ENV) init
-	terraform -chdir=$(TF_ENV) plan -out=tfplan
+	$(TF_INIT_ENV)
+	terraform -chdir=$(TF_ENV) plan -input=false -var "operator_cidr=$(OPERATOR_CIDR)" -out=tfplan
 
 apply: ## Apply the saved plan (asks for confirmation)
 	$(call need,$(TF_ENV)/tfplan,5)
@@ -211,7 +218,8 @@ smoke: ## Smoke-test the AWS deployment
 destroy: ## Tear down ALL dev AWS resources (asks for confirmation)
 	$(call need,$(TF_ENV)/main.tf,5)
 	$(call confirm,destroy,This DELETES every PMIMS resource in envs/dev.)
-	terraform -chdir=$(TF_ENV) destroy -auto-approve
+	$(TF_INIT_ENV)
+	terraform -chdir=$(TF_ENV) destroy -auto-approve -var "operator_cidr=$(OPERATOR_CIDR)"
 	@echo "Done. Remote state (bootstrap) is kept; remove it with 'make destroy-bootstrap'."
 
 destroy-bootstrap: ## Delete the remote-state bucket + lock table (after destroy)

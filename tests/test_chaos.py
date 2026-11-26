@@ -308,3 +308,30 @@ def test_tee_writes_to_every_stream():
     tee.write("hello\n")
     tee.flush()
     assert a.getvalue() == b.getvalue() == "hello\n"
+
+
+def test_aws_executor_runs_agent_as_systemd_unit_via_ssm(monkeypatch):
+    monkeypatch.setattr(chaos.time, "sleep", lambda _s: None)
+    calls = []
+
+    class Done:
+        def __init__(self, out):
+            self.stdout = out
+
+    def runner(cmd, **_kwargs):
+        calls.append(cmd)
+        if cmd[2] == "send-command":
+            return Done('{"Command": {"CommandId": "c-1"}}')
+        return Done('{"Status": "Success", "StandardOutputContent": "ok"}')
+
+    ex = chaos.AwsSsmExecutor("bucket-x", {"target-1": "i-1"}, runner=runner, poll_s=1)
+    ex.agent_start("target-1", ["cpu", "--name", "cpu_spike", "--ramp-seconds", "600"])
+    sent = calls[0]
+    assert sent[:3] == ["aws", "ssm", "send-command"] and "i-1" in sent
+    command = json.loads(sent[sent.index("--parameters") + 1])["commands"][0]
+    assert "s3://bucket-x/deploy/current/chaos/agent.py" in command
+    assert "systemd-run --unit=pmims-chaos-cpu_spike" in command
+    assert command.endswith("cpu --name cpu_spike --ramp-seconds 600)")
+    ex.stop_app("target-1")
+    stop = json.loads(calls[-2][calls[-2].index("--parameters") + 1])["commands"][0]
+    assert stop == "docker stop -t 10 pmims-app"

@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (gitignored) only if you want to override defaults.
+# `make plan` passes operator_cidr automatically (MY_IP_CIDR from .env, or your current IP).
+# operator_cidr            = "203.0.113.7/32"
+# target_instance_type     = "t3.micro"
+# monitoring_instance_type = "t3.small"

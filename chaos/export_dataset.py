@@ -27,6 +27,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+UTC = dt.timezone.utc  # noqa: UP017 - dt.UTC needs Python 3.11; AWS hosts have 3.9
+
 REPO = Path(__file__).resolve().parent.parent
 FEATURES = {
     "cpu": "pmims:cpu_utilisation:ratio",
@@ -48,7 +50,7 @@ def parse_time(value: str) -> float:
     except ValueError:
         parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.UTC)
+            parsed = parsed.replace(tzinfo=UTC)
         return parsed.timestamp()
 
 
@@ -98,7 +100,7 @@ def write_csv(rows: dict, path: Path) -> int:
         writer.writerow(["timestamp", "time", "host", *FEATURES])
         for ts, host in sorted(rows):
             values = rows[(ts, host)]
-            iso = dt.datetime.fromtimestamp(ts, dt.UTC).isoformat(timespec="seconds")
+            iso = dt.datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
             writer.writerow([ts, iso, host, *(_fmt(values.get(c)) for c in FEATURES)])
     return len(rows)
 
@@ -128,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
             print("No labels found; pass --start and --end.", file=sys.stderr)
             return 1
         start, end = found
-    stamp = dt.datetime.fromtimestamp(start, dt.UTC).strftime("%Y%m%dT%H%M")
+    stamp = dt.datetime.fromtimestamp(start, UTC).strftime("%Y%m%dT%H%M")
     out = args.out or REPO / "data" / "raw" / f"metrics_{args.env}_{stamp}.csv"
 
     rows = collect(args.prometheus.rstrip("/"), start, end, args.step)

@@ -39,6 +39,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+UTC = dt.timezone.utc  # noqa: UP017 - dt.UTC needs Python 3.11; AWS hosts have 3.9
+
 REPO = Path(__file__).resolve().parent.parent
 AGENT = REPO / "chaos" / "agent.py"
 DEFAULT_LABELS = REPO / "data" / "labels" / "chaos_events.jsonl"
@@ -225,7 +227,7 @@ class LabelStore:
             "host": episode.host,
             "env": episode.env,
             "ts": round(ts, 3),
-            "time": dt.datetime.fromtimestamp(ts, dt.UTC).isoformat(timespec="seconds"),
+            "time": dt.datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds"),
             **extra,
         }
         with self._lock:
@@ -295,7 +297,7 @@ class Episode:
 
     @property
     def failure_iso(self) -> str:
-        return dt.datetime.fromtimestamp(self.failure or 0, dt.UTC).strftime("%H:%M:%S UTC")
+        return dt.datetime.fromtimestamp(self.failure or 0, UTC).strftime("%H:%M:%S UTC")
 
 
 def run_episode(
@@ -363,10 +365,153 @@ def run_episode(
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+class AwsSsmExecutor:
+    """Targets are EC2 instances: commands go through AWS SSM Run Command (no SSH).
+
+    The agent is downloaded from the deploy bundle in S3 and started as a transient systemd
+    unit (`systemd-run`), so it runs on the HOST (host-level CPU/memory/disk metrics) and is
+    independent of the SSM agent process. The scenarios are unchanged: the same primitives as
+    the local executor (helper_* = agent_* here: /data is a real filesystem, not RAM).
+    """
+
+    env = "aws"
+    data_dir = "/data"
+    agent_path = "/opt/pmims/agent.py"
+
+    def __init__(
+        self,
+        bucket: str,
+        instance_ids: dict[str, str],
+        runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+        poll_s: float = 2,
+    ) -> None:
+        self.bucket = bucket
+        self.instance_ids = instance_ids
+        self.runner = runner
+        self.poll_s = poll_s
+
+    def aws(self, *args: str) -> str:
+        done = self.runner(
+            ["aws", *args, "--output", "json"], check=True, capture_output=True, text=True
+        )
+        return done.stdout
+
+    def shell(self, target: str, command: str, wait: bool = True) -> str:
+        """Run one shell command on the target; return its output (raises if it failed)."""
+        instance = self.instance_ids[target]
+        params = json.dumps({"commands": [command]})
+        sent = json.loads(
+            self.aws(
+                "ssm",
+                "send-command",
+                "--document-name",
+                "AWS-RunShellScript",
+                "--instance-ids",
+                instance,
+                "--parameters",
+                params,
+                "--comment",
+                f"pmims chaos on {target}",
+            )  # fmt: skip
+        )
+        command_id = sent["Command"]["CommandId"]
+        if not wait:
+            return ""
+        for _ in range(int(120 / self.poll_s)):
+            time.sleep(self.poll_s)
+            try:
+                inv = json.loads(
+                    self.aws(
+                        "ssm",
+                        "get-command-invocation",
+                        "--command-id",
+                        command_id,
+                        "--instance-id",
+                        instance,
+                    )  # fmt: skip
+                )
+            except subprocess.CalledProcessError:
+                continue  # invocation not registered yet
+            if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
+                if inv["Status"] != "Success":
+                    raise RuntimeError(
+                        f"{target}: {inv['Status']}: {inv.get('StandardErrorContent')}"
+                    )
+                return inv.get("StandardOutputContent", "")
+        raise RuntimeError(f"{target}: command {command_id} did not finish")
+
+    def agent_start(self, target: str, args: list[str]) -> None:
+        import shlex
+
+        name = args[args.index("--name") + 1]
+        unit = f"pmims-chaos-{name}"
+        self.shell(
+            target,
+            f"aws s3 cp --quiet s3://{self.bucket}/deploy/current/chaos/agent.py {self.agent_path}"
+            f" && (systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null;"
+            f" systemd-run --unit={unit} --collect python3 {self.agent_path} {shlex.join(args)})",
+        )
+
+    def agent_stop(self, target: str, name: str) -> None:
+        try:
+            self.shell(
+                target,
+                f"python3 {self.agent_path} stop --name {name}; "
+                f"systemctl stop pmims-chaos-{name} 2>/dev/null; true",
+            )
+        except RuntimeError as exc:
+            log(f"  agent stop on {target} failed: {exc}")
+
+    def helper_start(self, target: str, name: str, args: list[str]) -> None:
+        self.agent_start(target, args)
+
+    def helper_stop(self, target: str, name: str) -> None:
+        self.agent_stop(target, name)
+
+    def stop_app(self, target: str) -> None:
+        self.shell(target, "docker stop -t 10 pmims-app")
+
+    def start_app(self, target: str) -> None:
+        self.shell(target, "docker start pmims-app || true")
+
+
+def terraform_outputs(env_dir: Path = REPO / "infra" / "envs" / "dev") -> dict:
+    done = subprocess.run(
+        ["terraform", f"-chdir={env_dir}", "output", "-json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return {k: v["value"] for k, v in json.loads(done.stdout).items()}
+
+
+def discover_targets(runner=subprocess.run) -> dict[str, str]:
+    """PmimsHost tag -> instance id of the running PMIMS targets (EC2 API, no Terraform)."""
+    done = runner(
+        ["aws", "ec2", "describe-instances", "--output", "json", "--filters",
+         "Name=tag:Project,Values=pmims", "Name=tag:Role,Values=target",
+         "Name=instance-state-name,Values=running"],
+        check=True, capture_output=True, text=True,
+    )  # fmt: skip
+    found = {}
+    for reservation in json.loads(done.stdout)["Reservations"]:
+        for inst in reservation["Instances"]:
+            tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
+            found[tags["PmimsHost"]] = inst["InstanceId"]
+    return found
+
+
 def make_executor(env: str):
+    """local: Docker. aws: SSM - from a laptop via the Terraform outputs, or ON the monitoring
+    server (no Terraform there) via PMIMS_BUCKET + EC2 tag discovery."""
     if env == "local":
         return LocalDockerExecutor()
-    raise SystemExit("The AWS executor (SSM Run Command) is delivered in Phase 5.")
+    import os
+
+    if os.getenv("PMIMS_BUCKET"):
+        return AwsSsmExecutor(os.environ["PMIMS_BUCKET"], discover_targets())
+    outputs = terraform_outputs()
+    return AwsSsmExecutor(outputs["artifacts_bucket"], outputs["target_instance_ids"])
 
 
 def install_signal_handlers(stop_event: threading.Event) -> None:

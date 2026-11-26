@@ -133,7 +133,94 @@ class UnavailableExecutor:
         return Result(False, "no executor configured")
 
 
+class AwsSsmExecutor:
+    """AWS: run a FIXED shell command on the target EC2 instance through SSM Run Command.
+
+    * The instance is looked up by its tags (Project=pmims, Role=target, PmimsHost=<host>), so
+      a host name can only ever resolve to a PMIMS target.
+    * The commands are constants below - nothing from the alert is put into them.
+    * The monitoring server's IAM role allows SendCommand only with AWS-RunShellScript and
+      only on instances tagged Project=pmims + Role=target (infra/modules/monitoring).
+    """
+
+    name = "aws-ssm"
+    COMMANDS = {
+        "clean_old_logs": [CLEAN_LOGS_SCRIPT],
+        "restart_container": ["docker restart -t 10 pmims-app"],
+        # One extra replica on port 8001 (max. 1: the fixed name makes a second run a no-op).
+        "scale_out_app": [
+            "docker start pmims-app-scaled 2>/dev/null || docker run -d --name pmims-app-scaled "
+            "--restart unless-stopped -p 8001:8000 -e PMIMS_HOST=$(cat /opt/pmims/host) "
+            "--label pmims.project=pmims --label pmims.role=app-replica "
+            "$(docker inspect --format '{{.Config.Image}}' pmims-app)"
+        ],
+    }
+
+    def __init__(self, client=None, region: str | None = None, wait_s: float = 60) -> None:
+        if client is None:
+            import boto3  # only needed on AWS
+
+            client = boto3.client("ssm", region_name=region or os.getenv("AWS_REGION"))
+            self.ec2 = boto3.client("ec2", region_name=region or os.getenv("AWS_REGION"))
+        else:
+            self.ec2 = None
+        self.ssm = client
+        self.wait_s = wait_s
+        self._instances: dict[str, str] = {}
+
+    def instance_id(self, host: str) -> str:
+        if host not in self._instances:
+            if self.ec2 is None:
+                raise KeyError(host)
+            resp = self.ec2.describe_instances(
+                Filters=[
+                    {"Name": "tag:Project", "Values": ["pmims"]},
+                    {"Name": "tag:Role", "Values": ["target"]},
+                    {"Name": "tag:PmimsHost", "Values": [host]},
+                    {"Name": "instance-state-name", "Values": ["running"]},
+                ]
+            )
+            ids = [i["InstanceId"] for r in resp["Reservations"] for i in r["Instances"]]
+            if len(ids) != 1:
+                raise KeyError(f"{host}: expected 1 running target, found {len(ids)}")
+            self._instances[host] = ids[0]
+        return self._instances[host]
+
+    def describe(self, action: str, host: str) -> str:
+        commands = self.COMMANDS.get(action)
+        return f"ssm AWS-RunShellScript on {host}: {commands[0]}" if commands else "nothing"
+
+    def run(self, action: str, host: str) -> Result:
+        import time
+
+        try:
+            instance = self.instance_id(host)
+            sent = self.ssm.send_command(
+                InstanceIds=[instance],
+                DocumentName="AWS-RunShellScript",
+                Comment=f"pmims remediation {action} on {host}",
+                Parameters={"commands": self.COMMANDS[action]},
+                TimeoutSeconds=60,
+            )
+            command_id = sent["Command"]["CommandId"]
+            deadline = time.monotonic() + self.wait_s
+            while time.monotonic() < deadline:
+                time.sleep(2)
+                try:
+                    inv = self.ssm.get_command_invocation(CommandId=command_id, InstanceId=instance)
+                except Exception:  # noqa: BLE001, S112 - InvocationDoesNotExist right after sending
+                    continue
+                if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
+                    out = (inv.get("StandardOutputContent") or "").strip()[:200]
+                    return Result(inv["Status"] == "Success", f"{inv['Status']}: {out}")
+            return Result(False, f"command {command_id} still running after {self.wait_s:.0f} s")
+        except Exception as exc:  # noqa: BLE001 - AWS errors are reported in the audit log
+            return Result(False, f"{type(exc).__name__}: {exc}")
+
+
 def make_executor(kind: str):
     if kind == "local-docker":
         return LocalDockerExecutor()
+    if kind == "aws-ssm":
+        return AwsSsmExecutor()
     return UnavailableExecutor()
