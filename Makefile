@@ -213,7 +213,7 @@ apply: ## Apply the saved plan (asks for confirmation)
 	$(call confirm,apply,This creates/changes PAID AWS resources.)
 	terraform -chdir=$(TF_ENV) apply tfplan
 
-deploy: ## Provision AWS (plan+apply) and deploy the stacks
+deploy: ## Build+push images, store secrets in SSM, start the stacks via SSM (after plan + apply)
 	$(call need,scripts/deploy.sh,5)
 	bash scripts/deploy.sh
 
