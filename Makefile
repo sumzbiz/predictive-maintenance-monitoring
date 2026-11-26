@@ -224,9 +224,10 @@ smoke: ## Smoke-test the AWS deployment
 aws-results: ## Download the AWS dataset run (data, logs, evaluation) from S3 into data/aws/
 	@bucket=$$(terraform -chdir=$(TF_ENV) output -raw artifacts_bucket) && \
 	aws s3 sync --quiet "s3://$$bucket/datasets/aws/" data/aws/ && \
-	tail -3 data/aws/logs/aws-datagen.log 2>/dev/null; \
-	for f in data/aws/eval/*/metrics.json; do [ -f "$$f" ] && echo "== $$f" && cat "$$f"; done; \
-	tail -3 data/aws/logs/aws-train.log 2>/dev/null || echo "no training log yet (run still going?)"
+	{ tail -3 data/aws/logs/aws-datagen.log 2>/dev/null || true; } && \
+	for f in data/aws/eval/*/metrics.json; do \
+		if [ -f "$$f" ]; then echo "== $$f"; cat "$$f"; fi; done && \
+	{ tail -3 data/aws/logs/aws-train.log 2>/dev/null || echo "no training log yet (run still going?)"; }
 
 destroy: ## Tear down ALL dev AWS resources (asks for confirmation)
 	$(call need,$(TF_ENV)/main.tf,5)
