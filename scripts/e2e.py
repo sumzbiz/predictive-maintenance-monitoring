@@ -102,13 +102,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--remediation", default="http://localhost:8020")
     parser.add_argument("--grafana", default="http://localhost:3000")
     parser.add_argument("--env", default="local", choices=["local", "aws"])
+    parser.add_argument(
+        "--forecast-only",
+        action="store_true",
+        help="run without a classifier model (e.g. a new environment before its own training)",
+    )
     args = parser.parse_args(argv)
 
     ml = get_json(f"{args.ml}/health")
     rem = get_json(f"{args.remediation}/health")
-    if not ml.get("models_loaded"):
+    if not ml.get("models_loaded") and not args.forecast_only:
         print("FAIL: the ML service has no model loaded - run `make train` first.")
         return 1
+    if args.forecast_only:
+        print("forecast-only: predictive alerts can only come from the time-to-exhaustion forecast")
     print(f"ML model {ml['model_version']} ({ml['model_source']}); remediation "
           f"{'DRY-RUN' if rem['dry_run'] else 'LIVE'} via {rem['executor']}")  # fmt: skip
 
