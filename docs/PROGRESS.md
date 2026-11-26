@@ -224,6 +224,8 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
   Store, release bundle → S3, stacks started via SSM Run Command (no SSH anywhere).
 - **Smoke test** (`make smoke`, on the server via SSM): ALL CHECKS PASSED (12 targets UP via EC2
   service discovery, all 7 series for both hosts, both dashboards with data).
+- **Security check from outside:** Grafana answers from the operator IP (HTTP 200); the
+  Prometheus port is unreachable from the internet (connection blocked by the security group).
 - **End-to-end on AWS** (disk_fill, target-1): ResourceExhaustionPredicted **9.7 min before** the
   failure, remediation `clean_old_logs` decided (dry-run, SSM executor), DiskFull 1.9 min after
   the failure, recovered. Details in RESULTS.md §3.
