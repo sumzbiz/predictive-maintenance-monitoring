@@ -29,7 +29,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ml_service import training  # noqa: E402
 from ml_service.labels import load_episodes  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[2]
+# Repository root when run from a checkout (services/ml-service/train.py); inside the image the
+# script is /app/train.py, which has no grand-parent: use / (data is mounted at /data there).
+_HERE = Path(__file__).resolve()
+REPO = _HERE.parents[2] if len(_HERE.parents) > 2 else Path("/")
 MODEL_NAME = "pmims-failure-predictor"
 EXPERIMENT = "pmims-failure-prediction"
 PRIMARY_METRIC = "f1"
