@@ -11,7 +11,9 @@
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export AWS_PROFILE="${AWS_PROFILE:-pmims}" AWS_REGION="${AWS_REGION:-ap-south-1}"
+export AWS_REGION="${AWS_REGION:-ap-south-1}"
+# Laptop: the pmims CLI profile. GitHub Actions: OIDC credentials from the environment.
+if [ -z "${GITHUB_ACTIONS:-}" ]; then export AWS_PROFILE="${AWS_PROFILE:-pmims}"; fi
 TF="terraform -chdir=infra/envs/dev"
 
 tf_out() { $TF output -json | python3 -c "import json,sys; v=json.load(sys.stdin)['$1']['value']; print(','.join(v.values()) if isinstance(v, dict) else v)"; }
@@ -59,10 +61,12 @@ if ! aws ssm get-parameter --name /pmims/grafana_admin_password >/dev/null 2>&1;
 fi
 
 # ---- 4. release bundle -> S3 ----------------------------------------------------------
-test -f models/production.joblib || { echo "models/production.joblib missing: run make train"; exit 1; }
+# No model in the bundle ON PURPOSE: a model trained on the local simulation does not transfer
+# to EC2 hosts (different baselines). AWS models are trained on the server from AWS episodes
+# (deploy/aws-datagen.sh) and loaded by the ml-service from the server's MLflow registry.
 tar czf "$tmp" --exclude='monitoring/alertmanager/generated*' \
   docker-compose.yml monitoring deploy chaos services/loadgen/loadgen.py scripts/e2e.py \
-  scripts/render_alertmanager.py scripts/check_targets.py models/production.joblib
+  scripts/render_alertmanager.py scripts/check_targets.py
 aws s3 cp --quiet "$tmp" "s3://$BUCKET/deploy/$TAG/bundle.tgz"
 aws s3 cp --quiet chaos/agent.py "s3://$BUCKET/deploy/current/chaos/agent.py"
 echo "bundle uploaded: s3://$BUCKET/deploy/$TAG/bundle.tgz"

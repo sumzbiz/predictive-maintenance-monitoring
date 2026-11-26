@@ -6,7 +6,9 @@
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export AWS_PROFILE="${AWS_PROFILE:-pmims}" AWS_REGION="${AWS_REGION:-ap-south-1}"
+export AWS_REGION="${AWS_REGION:-ap-south-1}"
+# Laptop: the pmims CLI profile. GitHub Actions: OIDC credentials from the environment.
+if [ -z "${GITHUB_ACTIONS:-}" ]; then export AWS_PROFILE="${AWS_PROFILE:-pmims}"; fi
 MONITORING_ID="$(terraform -chdir=infra/envs/dev output -raw monitoring_instance_id)"
 RETRY="${CHECK_RETRY:-300}"
 

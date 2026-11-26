@@ -103,7 +103,9 @@ services:
     environment:
       PROMETHEUS_URL: http://prometheus:9090
       MLFLOW_TRACKING_URI: http://mlflow:5000
-      MODEL_PATH: /models/production.joblib # shipped in the deploy bundle (models/)
+      # The production model comes from THIS server's MLflow (trained on AWS episodes);
+      # /models is only a manual fallback - the local model is deliberately not shipped.
+      MODEL_PATH: /models/production.joblib
     volumes: [./models:/models:ro]
     ports: ["127.0.0.1:8010:8000"]
     depends_on: [prometheus]
