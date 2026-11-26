@@ -57,3 +57,16 @@ module "monitoring" {
   region               = var.region
   artifacts_bucket_arn = module.artifacts.bucket_arn
 }
+
+# GitHub Actions CD (Phase 6). Off until github_repository is set (e.g. in terraform.tfvars):
+# creating it needs the repository's owner/name.
+data "aws_caller_identity" "current" {}
+
+module "github_oidc" {
+  source               = "../../modules/github_oidc"
+  count                = var.github_repository == "" ? 0 : 1
+  repository           = var.github_repository
+  region               = var.region
+  state_bucket_arn     = "arn:aws:s3:::pmims-tfstate-${data.aws_caller_identity.current.account_id}-${var.region}"
+  artifacts_bucket_arn = module.artifacts.bucket_arn
+}

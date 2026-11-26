@@ -1,0 +1,51 @@
+# CD: after a push to main (CI green), build + push the images to ECR, deploy to the AWS
+# environment through SSM, and run the smoke test. AWS access via GitHub OIDC -> IAM role
+# (no AWS keys stored in GitHub). Only runs when the repository variable AWS_DEPLOY=true
+# (set it while the environment is up; `make destroy` leaves it pointless).
+name: cd
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for AWS
+
+concurrency:
+  group: cd-aws-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      vars.AWS_DEPLOY == 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    environment: dev
+    env:
+      AWS_REGION: ap-south-1
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.8
+          terraform_wrapper: false
+      - name: Terraform outputs (read-only use of the remote state)
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          terraform -chdir=infra/envs/dev init -input=false \
+            -backend-config="bucket=pmims-tfstate-${ACCOUNT}-ap-south-1"
+      - name: Build, push, deploy (scripts/deploy.sh)
+        run: bash scripts/deploy.sh
+      - name: Smoke test
+        run: bash scripts/smoke.sh

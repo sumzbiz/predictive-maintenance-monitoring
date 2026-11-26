@@ -27,3 +27,8 @@ output "artifacts_bucket" {
 output "ecr_repositories" {
   value = module.artifacts.repository_urls
 }
+
+output "github_actions_role_arn" {
+  description = "GitHub repository variable AWS_DEPLOY_ROLE_ARN (empty until github_repository is set)"
+  value       = try(module.github_oidc[0].role_arn, "")
+}

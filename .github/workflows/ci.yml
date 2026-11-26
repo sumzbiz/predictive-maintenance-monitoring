@@ -1,0 +1,106 @@
+# CI: every pull request and every push to main.
+# lint + secrets · unit tests with coverage · monitoring config validation · Docker builds +
+# Trivy scan · Terraform fmt/validate + Checkov. All jobs must be green to merge.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint + secrets (pre-commit, gitleaks history)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history for the gitleaks history scan
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install pre-commit==4.7.0
+      - name: All pre-commit hooks (ruff, hadolint, terraform fmt, gitleaks on files, ...)
+        run: pre-commit run --all-files --show-diff-on-failure
+      - name: gitleaks on the full git history
+        run: pre-commit run gitleaks-history --hook-stage manual
+
+  test:
+    name: unit tests (pytest + coverage)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            services/*/requirements.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest --cov --cov-report=term-missing --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+
+  monitoring-config:
+    name: Prometheus / Alertmanager config + alert rule unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: make validate-config
+
+  docker:
+    name: docker build + Trivy (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [sample-app, ml-service, remediation-service]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: services/${{ matrix.service }}
+          load: true
+          tags: pmims/${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Trivy image scan (fail on fixable CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: pmims/${{ matrix.service }}:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  terraform:
+    name: terraform fmt / validate + Checkov
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.8
+      - run: terraform fmt -check -recursive infra
+      - name: validate (no backend, no credentials needed)
+        run: |
+          for dir in infra/bootstrap infra/envs/dev; do
+            terraform -chdir=$dir init -backend=false -input=false
+            terraform -chdir=$dir validate
+          done
+      - name: Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: infra
+          framework: terraform
+          quiet: true

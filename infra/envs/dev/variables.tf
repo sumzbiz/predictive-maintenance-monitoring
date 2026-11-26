@@ -36,3 +36,9 @@ variable "tags" {
     Env     = "dev"
   }
 }
+
+variable "github_repository" {
+  description = "owner/name of the GitHub repository allowed to deploy via OIDC (\"\" = no CD role)"
+  type        = string
+  default     = ""
+}
