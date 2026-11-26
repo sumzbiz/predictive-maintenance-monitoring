@@ -8,7 +8,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 1 – Local stack | ✅ done |
 | 2 – Chaos + data | ✅ done (8 failure episodes, 2 per type, ~3.4 h per host) |
 | 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
-| 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead); Slack delivery blocked by the Slack app setting `messages_tab_disabled` |
+| 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead; Slack delivery verified) |
 | 5 – AWS | ⬜ (approval gate: plan + cost before apply) |
 | 6 – CI/CD | ⬜ |
 | 7 – Evaluation | ⬜ |
@@ -199,10 +199,13 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
      restart (network/DNS); Alertmanager retries automatically.
   The webhook path itself (Alertmanager → remediation service) delivered 4/4.
 
+- **Resolved 2026-11-27:** the owner re-created the webhook; a test alert through Alertmanager
+  was delivered to Slack (1 sent, 0 failed). The network is IPv6/NAT64 (`64:ff9b::` addresses),
+  the likely cause of the earlier intermittent DNS failures inside Docker.
+
 ### Next
-- Re-test Slack once the app setting is fixed (one test alert).
 - Phase 5 (AWS): needs `aws configure --profile pmims`; plan + cost estimate before any apply.
 
 ### Blockers
-- Slack app setting (owner). Later phases: `aws configure --profile pmims` (Phase 5),
+- Later phases: `aws configure --profile pmims` (Phase 5),
   `gh auth login` (Phase 6).
