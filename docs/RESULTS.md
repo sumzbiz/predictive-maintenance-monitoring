@@ -51,6 +51,13 @@ exists yet).
 
 **Lead time 12.3 min.** Slack delivery verified separately after the webhook fix (1 sent, 0 failed).
 
+![Local end-to-end test](img/e2e_local_disk_fill.png)
+
+*Exported panels (`scripts/export_panels.py`, data from Prometheus): utilisation, ML failure
+risk, forecast time-to-95 %; orange = predictive alert firing, red = reactive alert firing,
+grey line = fault start, red line = failure. The risk also stays above 0.5 for a few minutes
+after recovery – the "after-effect" limitation noted in §1.*
+
 ## 3. AWS end-to-end test (Phase 5)
 
 Same test on the EC2 deployment (2 × t3.micro targets, t3.small monitoring), disk_fill on
@@ -71,6 +78,13 @@ history (`ALERTS`, 30 s resolution):
 **Lead time 9.7 min** (forecast alone). The e2e script first reported 13.6 min because a stale
 false alarm of the disabled local model was still firing at the start; the script now ignores
 alerts that were already firing (commit `0c642bc`).
+
+![AWS end-to-end test](img/e2e_aws_disk_fill.png)
+
+*Same panels on AWS. Until 19:51 the risk line shows the LOCAL model on a healthy EC2 host
+(0.73–0.85, a false alarm – the transfer problem); it ends when that model was removed. The
+forecast falls below 60 min at ≈ 19:49 and ResourceExhaustionPredicted fires at 19:51, 9.7 min
+before the failure; DiskFull (red) fires only after it.*
 
 ## 4. AWS evaluation (Phase 7) – in progress
 
