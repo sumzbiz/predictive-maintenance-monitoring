@@ -16,7 +16,9 @@ x-logging: &default-logging
 
 # Shared definition of a simulated target's application container.
 x-target-app: &target-app
-  build: ./services/sample-app
+  build:
+    context: ./services/sample-app
+    target: lab   # app + stress-ng: the container is the simulated host chaos runs on
   image: pmims/sample-app:local
   mem_limit: 256m
   cpus: 0.5
@@ -108,6 +110,21 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  # Chaos runner (profile "tools": only started by `make data-gen`). Runs the long dataset
+  # generation as a container so it survives closed terminals / sessions. It drives the targets
+  # through the Docker socket and writes labels + exports into ./data via the repo mount.
+  chaos-runner:
+    build: ./chaos
+    image: pmims/chaos-runner:local
+    profiles: [tools]
+    init: true                 # PID 1 = tini: forwards `docker stop` (SIGTERM) to python
+    stop_grace_period: 120s    # time to remove the running faults cleanly
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/work
+    labels: { pmims.project: pmims, pmims.role: tools }
+    logging: *default-logging
+
   # ------------------------------------------------------------------
   # Monitoring server
   # ------------------------------------------------------------------
@@ -133,10 +150,12 @@ services:
     image: prom/alertmanager:v0.28.1
     container_name: pmims-alertmanager
     command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --config.file=/etc/alertmanager/generated/alertmanager.yml
       - --storage.path=/alertmanager
     volumes:
-      - ./monitoring/alertmanager/alertmanager.local.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Rendered from .env by scripts/render_alertmanager.py (make local-up); gitignored.
+      - ./monitoring/alertmanager/generated:/etc/alertmanager/generated:ro
+      - ./monitoring/alertmanager/templates:/etc/alertmanager/templates:ro
       - alertmanager-data:/alertmanager
     labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:9093:9093"]
@@ -219,6 +238,9 @@ services:
     environment:
       PROMETHEUS_URL: http://prometheus:9090
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Fallback if MLflow has no production model yet: the file written by `make train`.
+      MODEL_PATH: /models/production.joblib
+    volumes: [./models:/models:ro]
     labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:8010:8000"]
     depends_on: [prometheus, mlflow]
@@ -230,13 +252,28 @@ services:
     image: pmims/remediation-service:local
     container_name: pmims-remediation-service
     environment:
-      DRY_RUN: ${DRY_RUN:-true}
+      DRY_RUN: ${DRY_RUN:-true}          # nothing is executed unless .env says DRY_RUN=false
+      EXECUTOR: local-docker              # AWS: SSM Run Command (Phase 5)
+      KNOWN_HOSTS: target-1,target-2
+      COOLDOWN_SECONDS: "600"
+      MAX_ACTIONS_PER_HOUR: "6"
+      AUDIT_FILE: /var/log/pmims/remediation-audit.jsonl
+      SCALE_NETWORK: pmims-local_default
+    # LOCAL LAB ONLY: to restart/exec/scale the simulated hosts the service talks to the Docker
+    # socket, which requires root in the container. That is equivalent to root on the Docker
+    # host, so the allowlist, the fixed commands and DRY_RUN are what keep it safe. On AWS the
+    # service has no socket: it uses SSM Run Command with an IAM policy limited to the targets.
+    user: "0:0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - remediation-logs:/var/log/pmims
     labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:8020:8000"]
     restart: unless-stopped
     logging: *default-logging
 
 volumes:
+  remediation-logs:
   # Each simulated host's "disk": a size-limited tmpfs, shared by its app (writes) and its
   # node-exporter (reports usage). 256 MB keeps disk-fill experiments fast and RAM-cheap.
   target1-data:

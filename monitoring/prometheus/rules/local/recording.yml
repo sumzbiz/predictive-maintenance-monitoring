@@ -42,6 +42,15 @@ groups:
               "host", "$1", "container_label_pmims_host", "(.+)")
           )
 
+      # Processes killed by the kernel's OOM killer in the last minute (memory-leak failures).
+      - record: pmims:oom_events:increase1m
+        expr: |
+          sum by (host) (
+            label_replace(
+              increase(container_oom_events_total{container_label_pmims_role="app"}[1m]),
+              "host", "$1", "container_label_pmims_host", "(.+)")
+          )
+
       - record: pmims:disk_utilisation:ratio
         expr: |
           1 - (

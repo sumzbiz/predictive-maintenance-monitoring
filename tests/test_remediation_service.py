@@ -1,32 +1,167 @@
-"""Unit tests for the remediation service skeleton."""
+"""Tests for the remediation service: policy, safety guards, dry-run, executor, webhook."""
 
+import json
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
-from remediation_service import main
+from remediation_service import executors, main, policy
 
-SAMPLE_WEBHOOK = {
-    "status": "firing",
-    "alerts": [
-        {
-            "status": "firing",
-            "labels": {"alertname": "DiskFull", "host": "target-1"},
-            "annotations": {"suggested_action": "clean_old_logs"},
-            "startsAt": "2026-11-24T10:00:00Z",
-        }
+
+def alert(alertname="FailurePredicted", host="target-1", failure_type="disk_fill", **extra):
+    labels = {"alertname": alertname, "host": host, "failure_type": failure_type, **extra}
+    return {"status": "firing", "labels": labels, "annotations": {"summary": "s"}}
+
+
+def webhook(*alerts):
+    return {"status": "firing", "alerts": list(alerts)}
+
+
+@pytest.fixture(autouse=True)
+def fresh_guard(monkeypatch):
+    monkeypatch.setattr(main, "GUARD", policy.Guard(cooldown_s=600, max_per_hour=6))
+    main.RECENT.clear()
+
+
+# ---- policy -----------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("labels", "expected"),
+    [
+        ({"failure_type": "disk_fill"}, "clean_old_logs"),
+        ({"failure_type": "memory_leak"}, "restart_container"),
+        ({"failure_type": "cpu_spike"}, "scale_out_app"),
+        ({"failure_type": "service_crash"}, "restart_container"),
+        ({"failure_type": "something_new"}, "notify_only"),
+        ({"alertname": "AnomalyDetected", "failure_type": "disk_fill"}, "notify_only"),
+        ({"alertname": "PredictionsStale", "kind": "meta"}, "notify_only"),
     ],
-}
+)
+def test_policy_maps_failure_types_to_allowlisted_actions(labels, expected):
+    assert policy.choose_action(labels) == expected
+    assert expected in policy.ALLOWLIST
 
 
+def test_guard_cooldown_and_rate_limit():
+    now = [1000.0]
+    guard = policy.Guard(cooldown_s=600, max_per_hour=2, clock=lambda: now[0])
+    assert guard.check("h", "restart_container") is None
+    guard.record("h", "restart_container")
+    assert "cooldown" in guard.check("h", "restart_container")
+    guard.record("h", "clean_old_logs")
+    assert "rate limit" in guard.check("h2", "scale_out_app")
+    now[0] += 3601  # an hour later everything is allowed again
+    assert guard.check("h", "restart_container") is None
+
+
+def test_decide_refuses_unknown_hosts_and_resolved_alerts():
+    guard = policy.Guard(600, 6)
+    labels = {
+        "alertname": "FailurePredicted",
+        "host": "evil; rm -rf /",
+        "failure_type": "disk_fill",
+    }
+    assert policy.decide(labels, "firing", {"target-1"}, guard).outcome == "skip"
+    labels["host"] = "target-1"
+    assert policy.decide(labels, "resolved", {"target-1"}, guard).reason == "alert resolved"
+    assert policy.decide(labels, "firing", {"target-1"}, guard).outcome == "execute"
+
+
+# ---- service ------------------------------------------------------------------
 def test_dry_run_is_default():
     assert main.DRY_RUN is True
-    assert TestClient(main.app).get("/health").json()["dry_run"] is True
+    health = TestClient(main.app).get("/health").json()
+    assert health["dry_run"] is True
+    assert health["allowlist"] == sorted(policy.ALLOWLIST)
 
 
-def test_webhook_accepts_alertmanager_payload():
-    resp = TestClient(main.app).post("/webhook/alertmanager", json=SAMPLE_WEBHOOK)
-    assert resp.status_code == 200
-    assert resp.json() == {"received": 1, "dry_run": True}
+def test_dry_run_logs_the_planned_operation_once_per_cooldown():
+    client = TestClient(main.app)
+    first = client.post("/webhook/alertmanager", json=webhook(alert())).json()
+    again = client.post("/webhook/alertmanager", json=webhook(alert())).json()
+    assert first == {"received": 1, "dry_run": True, "outcomes": ["dry_run"]}
+    assert again["outcomes"] == ["skipped"]  # cooldown applies in DRY_RUN too
+    latest, earlier = client.get("/actions", params={"host": "target-1"}).json()[:2]
+    assert "cooldown" in latest["reason"]
+    assert earlier["action"] == "clean_old_logs"
+    assert "operation" in earlier and earlier["outcome"] == "dry_run"
+
+
+def test_audit_file_gets_one_line_per_decision(tmp_path, monkeypatch):
+    audit_file = tmp_path / "audit.jsonl"
+    monkeypatch.setattr(main, "AUDIT_FILE", str(audit_file))
+    TestClient(main.app).post(
+        "/webhook/alertmanager",
+        json=webhook(alert(), alert(alertname="AnomalyDetected", failure_type="unknown")),
+    )
+    lines = [json.loads(x) for x in audit_file.read_text().splitlines()]
+    assert [r["outcome"] for r in lines] == ["dry_run", "skipped"]
+
+
+def test_live_mode_runs_the_executor(monkeypatch):
+    calls = []
+
+    class FakeExecutor:
+        name = "fake"
+
+        def describe(self, action, host):
+            return f"{action}@{host}"
+
+        def run(self, action, host):
+            calls.append((action, host))
+            return executors.Result(True, "done")
+
+    monkeypatch.setattr(main, "DRY_RUN", False)
+    monkeypatch.setattr(main, "EXECUTOR", FakeExecutor())
+    resp = TestClient(main.app).post(
+        "/webhook/alertmanager", json=webhook(alert(failure_type="memory_leak", host="target-2"))
+    )
+    assert resp.json()["outcomes"] == ["success"]
+    assert calls == [("restart_container", "target-2")]
 
 
 def test_webhook_rejects_invalid_payload():
     resp = TestClient(main.app).post("/webhook/alertmanager", json={"alerts": "nope"})
     assert resp.status_code == 422
+
+
+# ---- local Docker executor (Docker Engine API mocked) -------------------------
+def docker_api(record):
+    state = {"replica": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        record.append((request.method, request.url.path, request.content))
+        path = request.url.path
+        if path.endswith("/restart"):
+            return httpx.Response(204)
+        if path.endswith("/exec") and request.method == "POST":
+            return httpx.Response(201, json={"Id": "abc"})
+        if path == "/exec/abc/start":
+            return httpx.Response(200, text="freed_kb=1024\n")
+        if path == "/exec/abc/json":
+            return httpx.Response(200, json={"ExitCode": 0})
+        if path == "/containers/create":
+            return httpx.Response(409 if state["replica"] else 201, json={"Id": "x"})
+        if path.endswith("-scaled/start"):
+            code = 304 if state["replica"] else 204
+            state["replica"] = True
+            return httpx.Response(code)
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def test_local_executor_actions_use_fixed_names_and_commands():
+    record = []
+    ex = executors.LocalDockerExecutor(transport=docker_api(record))
+    assert ex.run("restart_container", "target-1").ok
+    assert record[-1][1] == "/containers/pmims-target-1-app/restart"
+
+    result = ex.run("clean_old_logs", "target-2")
+    assert result.ok and "freed_kb=1024" in result.detail
+    body = json.loads(record[1][2])
+    assert record[1][1] == "/containers/pmims-target-2-app/exec"
+    assert body["User"] == executors.APP_USER and "! -name app.log" in body["Cmd"][2]
+
+    assert ex.run("scale_out_app", "target-1").ok
+    assert ex.run("scale_out_app", "target-1").detail.endswith("(max. 1 replica)")
+    assert not ex.run("unknown_action", "target-1").ok

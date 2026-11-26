@@ -102,6 +102,18 @@ def dashboard(uid: str, title: str, panels: list[dict], tags: list[str]) -> dict
         "refresh": "15s",
         "time": {"from": "now-1h", "to": "now"},
         "templating": {"list": [host_variable()]},
+        # Chaos episodes (posted by chaos/run.py) appear as shaded regions on every panel.
+        "annotations": {
+            "list": [
+                {
+                    "name": "Chaos experiments",
+                    "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+                    "enable": True,
+                    "iconColor": "orange",
+                    "target": {"type": "tags", "tags": ["chaos"], "matchAny": True, "limit": 100},
+                }
+            ]
+        },
         "panels": panels,
     }
 
@@ -196,9 +208,133 @@ def overview() -> dict:
     )
 
 
+def predictions() -> dict:
+    """The demo dashboard: risk rises -> predictive alert -> remediation decision."""
+    risk_steps = red_amber_green(0.3, 0.5)  # 0.5 = the FailurePredicted alert threshold
+    mode_mapping = [
+        {"type": "value", "options": {"1": {"text": "DRY-RUN", "color": "blue"}}},
+        {"type": "value", "options": {"0": {"text": "LIVE", "color": "orange"}}},
+    ]
+    panels = [
+        stat(
+            "Failure risk - next 30 min",
+            f'pmims_failure_probability{{failure_type="any", {HOST_FILTER}}}',
+            {"x": 0, "y": 0, "w": 10, "h": 5},
+            unit="percentunit",
+            steps=risk_steps,
+        ),
+        stat(
+            "Predictive alerts firing",
+            'count(ALERTS{alertstate="firing", kind="predictive"}) or vector(0)',
+            {"x": 10, "y": 0, "w": 5, "h": 5},
+            steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+        ),
+        stat(
+            "Reactive alerts firing",
+            'count(ALERTS{alertstate="firing", kind="reactive"}) or vector(0)',
+            {"x": 15, "y": 0, "w": 5, "h": 5},
+            steps=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+        ),
+        stat(
+            "Remediation mode",
+            "pmims_remediation_dry_run",
+            {"x": 20, "y": 0, "w": 4, "h": 5},
+            mappings=mode_mapping,
+            steps=[{"color": "blue", "value": None}],
+        ),
+        timeseries(
+            "Failure risk (P of any failure within 30 min)",
+            [target(f'pmims_failure_probability{{failure_type="any", {HOST_FILTER}}}')],
+            "percentunit",
+            {"x": 0, "y": 5, "w": 12, "h": 9},
+            max=1,
+            thresholds=risk_steps,
+            description="RandomForest output. The FailurePredicted alert fires when this stays "
+            ">= 50 % for 2 minutes.",
+        ),
+        timeseries(
+            "Failure probability by type",
+            [
+                target(
+                    f'pmims_failure_probability{{failure_type!="any", {HOST_FILTER}}}',
+                    "{{host}} {{failure_type}}",
+                )
+            ],
+            "percentunit",
+            {"x": 12, "y": 5, "w": 12, "h": 9},
+            max=1,
+        ),
+        timeseries(
+            "Time to exhaustion (hours, capped at 24)",
+            [
+                target(
+                    f"clamp_max(pmims_time_to_exhaustion_hours{{{HOST_FILTER}}}, 24)",
+                    "{{host}} {{resource}}",
+                )
+            ],
+            "h",
+            {"x": 0, "y": 14, "w": 12, "h": 8},
+            thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 1}],
+            description="Holt trend forecast: hours until disk/memory reach 95 %. Below 1 h "
+            "(red) for 2 minutes = ResourceExhaustionPredicted.",
+        ),
+        timeseries(
+            "Anomaly score",
+            [target(f"pmims_anomaly_score{{{HOST_FILTER}}}")],
+            "none",
+            {"x": 12, "y": 14, "w": 12, "h": 8},
+            max=1,
+            thresholds=red_amber_green(0.5, 0.8),
+            description="IsolationForest per host: 0.5 = boundary of normal behaviour.",
+        ),
+        timeseries(
+            "Firing alerts",
+            [
+                target(
+                    'count by (alertname, host) (ALERTS{alertstate="firing"})',
+                    "{{alertname}} {{host}}",
+                )
+            ],
+            "none",
+            {"x": 0, "y": 22, "w": 12, "h": 7},
+        ),
+        timeseries(
+            "Remediation decisions",
+            [
+                target(
+                    "sum by (action, outcome) (increase(pmims_remediation_actions_total[5m]))",
+                    "{{action}} {{outcome}}",
+                )
+            ],
+            "none",
+            {"x": 12, "y": 22, "w": 12, "h": 7},
+        ),
+        {
+            "type": "logs",
+            "title": "Remediation audit log",
+            "datasource": LOKI,
+            "gridPos": {"x": 0, "y": 29, "w": 24, "h": 9},
+            "targets": [
+                {
+                    "datasource": LOKI,
+                    "expr": '{container="pmims-remediation-service"} |= "remediation" | json',
+                    "refId": "A",
+                }
+            ],
+            "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending"},
+        },
+    ]
+    return dashboard(
+        "pmims-predictions",
+        "PMIMS - Predictions & Remediation",
+        panels,
+        ["pmims", "ml", "remediation"],
+    )
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for board in (overview(),):
+    for board in (overview(), predictions()):
         path = OUT_DIR / f"{board['uid']}.json"
         path.write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {path}")

@@ -84,8 +84,15 @@ validate-config: ## Syntax-check Prometheus config/rules and Alertmanager config
 		-v "$(CURDIR)/monitoring/prometheus/rules/common":/etc/prometheus/rules/common:ro \
 		-v "$(CURDIR)/monitoring/prometheus/rules/local":/etc/prometheus/rules/env:ro \
 		--entrypoint promtool $(PROM_IMAGE) check config --syntax-only /m/prometheus/prometheus.local.yml
-	docker run --rm -v "$(CURDIR)/monitoring":/m:ro --entrypoint amtool $(AM_IMAGE) \
-		check-config /m/alertmanager/alertmanager.local.yml
+	@# Alertmanager: validate a config rendered with dummy secrets (both channels enabled).
+	$(PY) scripts/render_alertmanager.py --example --out monitoring/alertmanager/generated-example
+	docker run --rm \
+		-v "$(CURDIR)/monitoring/alertmanager/generated-example":/etc/alertmanager/generated:ro \
+		-v "$(CURDIR)/monitoring/alertmanager/templates":/etc/alertmanager/templates:ro \
+		--entrypoint amtool $(AM_IMAGE) check-config /etc/alertmanager/generated/alertmanager.yml
+	@# Unit tests of the alert rules (monitoring/prometheus/tests/*.yml).
+	docker run --rm -v "$(CURDIR)/monitoring/prometheus":/p:ro -w /p/tests \
+		--entrypoint promtool $(PROM_IMAGE) test rules alerts_test.yml
 
 dashboards: ## Regenerate Grafana dashboard JSON from monitoring/grafana/build_dashboards.py
 	$(PY) monitoring/grafana/build_dashboards.py
@@ -98,13 +105,16 @@ check: lint test validate-config secrets-scan ## Everything CI runs locally
 # ---------------------------------------------------------------------
 # Local stack (Phase 1)
 # ---------------------------------------------------------------------
-.PHONY: local-up local-down local-status local-logs
+.PHONY: local-up local-down local-status local-logs alertmanager-config
 # Seconds local-status keeps retrying (rate() series need ~1 min of data after start-up).
 CHECK_RETRY ?= 180
-local-up: .env ## Start the whole system locally (simulated targets)
+local-up: .env alertmanager-config ## Start the whole system locally (simulated targets)
 	$(call need,docker-compose.local.yml,1)
 	$(COMPOSE_LOCAL) up -d --build
 	@echo "Grafana: http://localhost:3000   Prometheus: http://localhost:9090"
+
+alertmanager-config: .env ## Render Alertmanager config + notification secrets from .env
+	$(PY) scripts/render_alertmanager.py
 
 local-down: ## Stop the local stack (keeps volumes)
 	$(call need,docker-compose.local.yml,1)
@@ -123,30 +133,51 @@ local-logs: ## Follow logs of the local stack
 # ---------------------------------------------------------------------
 SCENARIO ?= disk_fill
 TARGET   ?= target-1
-.PHONY: chaos data-gen
-chaos: ## Run one chaos scenario (SCENARIO=disk_fill|memory_leak|cpu_spike|service_crash TARGET=...)
+RAMP     ?= 10
+HOURS    ?= 3
+FIRST    ?=
+.PHONY: chaos data-gen data-gen-stop export-data
+chaos: ## Run one labelled chaos episode (SCENARIO=disk_fill|memory_leak|cpu_spike|service_crash TARGET=target-1 RAMP=10 minutes)
 	$(call need,chaos/run.py,2)
-	$(PY) chaos/run.py --scenario $(SCENARIO) --target $(TARGET)
+	$(PY) chaos/run.py --scenario $(SCENARIO) --target $(TARGET) --ramp-minutes $(RAMP)
 
-data-gen: ## Generate hours of labelled training data locally
+data-gen: ## Generate HOURS (default 3) of labelled data in the BACKGROUND (container pmims-datagen), then export
 	$(call need,chaos/generate_dataset.py,2)
-	$(PY) chaos/generate_dataset.py
+	$(COMPOSE_LOCAL) --profile tools run -d --rm --build --name pmims-datagen chaos-runner \
+		chaos/generate_dataset.py --hours $(HOURS) --first "$(FIRST)" \
+		--prometheus http://prometheus:9090 --grafana http://grafana:3000 \
+		--log-file data/logs/data-gen.log
+	@echo "Running in the background. Follow: tail -f data/logs/data-gen.log"
+	@echo "Stop early (faults are removed cleanly): make data-gen-stop"
+
+data-gen-stop: ## Stop a running data generation cleanly
+	docker stop -t 120 pmims-datagen
+
+export-data: ## Export the metrics of all labelled episodes to data/raw/*.csv
+	$(PY) chaos/export_dataset.py
 
 # ---------------------------------------------------------------------
 # ML (Phase 3)
 # ---------------------------------------------------------------------
-.PHONY: train
-train: ## Train + evaluate models, log to MLflow, promote if better
+.PHONY: train notebooks
+MLFLOW_URI ?= http://localhost:5000
+train: $(BIN)/activate ## Train + evaluate models, log to MLflow, promote if better
 	$(call need,services/ml-service/train.py,3)
-	$(PY) services/ml-service/train.py
+	MLFLOW_TRACKING_URI=$(MLFLOW_URI) $(BIN)/python services/ml-service/train.py
+
+notebooks: $(BIN)/activate ## Regenerate and execute the EDA + evaluation notebooks
+	$(BIN)/python notebooks/build_notebooks.py --execute
 
 # ---------------------------------------------------------------------
 # End-to-end (Phase 4)
 # ---------------------------------------------------------------------
-.PHONY: e2e-local
-e2e-local: ## Chaos -> prediction -> alert -> remediation log, locally
-	$(call need,scripts/e2e.sh,4)
-	bash scripts/e2e.sh local
+.PHONY: e2e-local local-scale-in
+E2E_SCENARIO ?= disk_fill
+e2e-local: ## Chaos -> prediction -> alert -> remediation log, locally (E2E_SCENARIO=..., TARGET=...)
+	$(PY) scripts/e2e.py --scenario $(E2E_SCENARIO) --target $(TARGET)
+
+local-scale-in: ## Remove app replicas started by the scale_out_app remediation
+	docker ps -aq --filter label=pmims.scaled=true | xargs -r docker stop
 
 # ---------------------------------------------------------------------
 # AWS (Phase 5) - apply/destroy always ask for typed confirmation

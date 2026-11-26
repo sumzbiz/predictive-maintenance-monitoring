@@ -40,6 +40,27 @@
       }
     ]
   },
+  "annotations": {
+    "list": [
+      {
+        "name": "Chaos experiments",
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "iconColor": "orange",
+        "target": {
+          "type": "tags",
+          "tags": [
+            "chaos"
+          ],
+          "matchAny": true,
+          "limit": 100
+        }
+      }
+    ]
+  },
   "panels": [
     {
       "type": "stat",

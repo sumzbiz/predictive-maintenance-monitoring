@@ -1,29 +1,56 @@
 """PMIMS remediation service - FastAPI application.
 
-Phase 1 skeleton: receives Alertmanager webhooks, validates them and writes an audit record.
-It performs NO actions yet. Phase 4 adds the allowlist, the action mapping, the cooldown and
-the executors (Docker locally, AWS SSM in the cloud) - always DRY_RUN=true by default.
+Alertmanager sends every alert here (webhook). For each alert the service:
+  1. decides on an action with the fixed policy (remediation_service.policy): allowlist,
+     failure-type mapping, known hosts, cooldown, rate limit;
+  2. in DRY_RUN mode (the DEFAULT) only logs what it WOULD do - the exact operation;
+     with DRY_RUN=false it executes the action through the executor (Docker locally,
+     AWS SSM Run Command in the cloud);
+  3. writes an audit record for every decision, including skips: JSON lines to stdout
+     (-> Promtail -> Loki -> Grafana), to AUDIT_FILE, and to GET /actions.
 """
 
 from __future__ import annotations
 
+import collections
+import datetime as dt
 import json
 import logging
 import os
 import time
+from pathlib import Path
 
 from fastapi import FastAPI, Response
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
 from pydantic import BaseModel, Field
+
+from remediation_service.executors import make_executor
+from remediation_service.policy import ALLOWLIST, Guard, decide
 
 # DRY_RUN is True unless explicitly set to "false": the safe default.
 DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
+EXECUTOR = make_executor(os.getenv("EXECUTOR", "none"))
+KNOWN_HOSTS = {h.strip() for h in os.getenv("KNOWN_HOSTS", "target-1,target-2").split(",") if h}
+GUARD = Guard(
+    cooldown_s=float(os.getenv("COOLDOWN_SECONDS", "600")),
+    max_per_hour=int(os.getenv("MAX_ACTIONS_PER_HOUR", "6")),
+)
+AUDIT_FILE = os.getenv("AUDIT_FILE", "")
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("remediation_service")
 
 WEBHOOKS = Counter("pmims_remediation_webhooks_total", "Alertmanager webhooks received")
 ALERTS = Counter("pmims_remediation_alerts_total", "Alerts received", ["alertname", "status"])
+ACTIONS = Counter(
+    "pmims_remediation_actions_total",
+    "Remediation decisions by outcome (dry_run, success, failed, skipped)",
+    ["action", "host", "outcome"],
+)
+DRY_RUN_GAUGE = Gauge("pmims_remediation_dry_run", "1 if the service runs in DRY_RUN mode")
+DRY_RUN_GAUGE.set(1 if DRY_RUN else 0)
+
+RECENT: collections.deque[dict] = collections.deque(maxlen=500)
 
 
 # ---- Alertmanager webhook payload (only the fields we use) ----
@@ -32,6 +59,7 @@ class Alert(BaseModel):
     labels: dict[str, str] = Field(default_factory=dict)
     annotations: dict[str, str] = Field(default_factory=dict)
     startsAt: str | None = None  # noqa: N815 - field name defined by Alertmanager
+    fingerprint: str | None = None
 
 
 class AlertmanagerWebhook(BaseModel):
@@ -42,32 +70,98 @@ class AlertmanagerWebhook(BaseModel):
 app = FastAPI(title="PMIMS remediation service")
 
 
-def audit(record: dict) -> None:
-    """Every decision is logged as one JSON line (shipped to Loki by Promtail)."""
-    logger.info(json.dumps({"ts": round(time.time(), 3), "dry_run": DRY_RUN, **record}))
+def audit(record: dict) -> dict:
+    """One JSON line per decision: stdout (Loki), audit file, and the in-memory list."""
+    now = time.time()
+    entry = {
+        "ts": round(now, 3),
+        "time": dt.datetime.fromtimestamp(now, dt.UTC).isoformat(timespec="seconds"),
+        "dry_run": DRY_RUN,
+        "executor": EXECUTOR.name,
+        **record,
+    }
+    line = json.dumps(entry)
+    logger.info(line)
+    RECENT.append(entry)
+    if AUDIT_FILE:
+        try:
+            path = Path(AUDIT_FILE)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError as exc:
+            logger.warning("audit file not writable: %s", exc)
+    return entry
+
+
+def handle(alert: Alert) -> dict:
+    labels = alert.labels
+    host = labels.get("host", "unknown")
+    decision = decide(labels, alert.status, KNOWN_HOSTS, GUARD)
+    record = {
+        "event": "remediation",
+        "alertname": labels.get("alertname", "unknown"),
+        "kind": labels.get("kind", ""),
+        "status": alert.status,
+        "host": host,
+        "failure_type": labels.get("failure_type", ""),
+        "summary": alert.annotations.get("summary", ""),
+        "confidence": alert.annotations.get("confidence", ""),
+        "action": decision.action,
+        "reason": decision.reason,
+        "alert_started": alert.startsAt,
+    }
+    if decision.outcome == "skip":
+        ACTIONS.labels(decision.action, host, "skipped").inc()
+        return audit({**record, "outcome": "skipped"})
+
+    GUARD.record(host, decision.action)  # cooldown applies in DRY_RUN too
+    operation = EXECUTOR.describe(decision.action, host)
+    if DRY_RUN:
+        ACTIONS.labels(decision.action, host, "dry_run").inc()
+        return audit({**record, "outcome": "dry_run", "operation": operation})
+
+    started = time.monotonic()
+    result = EXECUTOR.run(decision.action, host)
+    outcome = "success" if result.ok else "failed"
+    ACTIONS.labels(decision.action, host, outcome).inc()
+    return audit(
+        {
+            **record,
+            "outcome": outcome,
+            "operation": operation,
+            "result": result.detail,
+            "duration_s": round(time.monotonic() - started, 2),
+        }
+    )
 
 
 @app.post("/webhook/alertmanager")
 def alertmanager_webhook(payload: AlertmanagerWebhook) -> dict:
     WEBHOOKS.inc()
+    outcomes = []
     for alert in payload.alerts:
-        name = alert.labels.get("alertname", "unknown")
-        ALERTS.labels(name, alert.status).inc()
-        audit(
-            {
-                "event": "alert_received",
-                "alertname": name,
-                "status": alert.status,
-                "host": alert.labels.get("host", "unknown"),
-                "action": "none",  # Phase 4: allowlisted action mapping
-            }
-        )
-    return {"received": len(payload.alerts), "dry_run": DRY_RUN}
+        ALERTS.labels(alert.labels.get("alertname", "unknown"), alert.status).inc()
+        outcomes.append(handle(alert)["outcome"])
+    return {"received": len(payload.alerts), "dry_run": DRY_RUN, "outcomes": outcomes}
+
+
+@app.get("/actions")
+def actions(host: str | None = None, limit: int = 50) -> list[dict]:
+    """Most recent decisions first (used by the end-to-end test and the demo)."""
+    items = [r for r in reversed(RECENT) if host is None or r.get("host") == host]
+    return items[: max(1, min(limit, 500))]
 
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "dry_run": DRY_RUN}
+    return {
+        "status": "ok",
+        "dry_run": DRY_RUN,
+        "executor": EXECUTOR.name,
+        "allowlist": sorted(ALLOWLIST),
+        "known_hosts": sorted(KNOWN_HOSTS),
+    }
 
 
 @app.get("/metrics")
