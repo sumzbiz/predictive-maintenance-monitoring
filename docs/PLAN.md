@@ -200,7 +200,7 @@ but not served.
 |---|---|---|
 | `clean_old_logs` | Predicted disk exhaustion | Deletes `*.log` / temp files older than N days in **fixed** directories only |
 | `restart_container` | Memory leak / service crash | `docker restart pmims-sample-app` (fixed container name) |
-| `scale_out_app` | CPU saturation | Starts one extra replica of the app container (max 2) |
+| `scale_out_app` | CPU saturation | Starts one extra replica of the app container (max 1 extra: fixed name; implemented that way to keep the 1 GB targets safe) |
 | `notify_only` | Anything else / unknown | Logs and notifies; does nothing on the host |
 
 Safety layers: `DRY_RUN=true` default · unknown alert → `notify_only` · per-host cooldown

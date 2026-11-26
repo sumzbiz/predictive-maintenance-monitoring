@@ -84,6 +84,12 @@ validate-config: ## Syntax-check Prometheus config/rules and Alertmanager config
 		-v "$(CURDIR)/monitoring/prometheus/rules/common":/etc/prometheus/rules/common:ro \
 		-v "$(CURDIR)/monitoring/prometheus/rules/local":/etc/prometheus/rules/env:ro \
 		--entrypoint promtool $(PROM_IMAGE) check config --syntax-only /m/prometheus/prometheus.local.yml
+	docker run --rm -v "$(CURDIR)/monitoring":/m:ro \
+		-v "$(CURDIR)/monitoring/prometheus/rules/common":/etc/prometheus/rules/common:ro \
+		-v "$(CURDIR)/monitoring/prometheus/rules/aws":/etc/prometheus/rules/env:ro \
+		--entrypoint promtool $(PROM_IMAGE) check config --syntax-only /m/prometheus/prometheus.aws.yml
+	ECR_REGISTRY=x IMAGE_TAG=y GRAFANA_ADMIN_PASSWORD=z LOADGEN_TARGETS=t \
+		docker compose -f docker-compose.yml config --quiet # the AWS stack definition
 	@# Alertmanager: validate a config rendered with dummy secrets (both channels enabled).
 	$(PY) scripts/render_alertmanager.py --example --out monitoring/alertmanager/generated-example
 	docker run --rm \
