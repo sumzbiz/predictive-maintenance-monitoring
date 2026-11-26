@@ -88,7 +88,26 @@ before the failure; DiskFull (red) fires only after it.*
 
 ## 4. AWS evaluation (Phase 7) – in progress
 
-`deploy/aws-datagen.sh` started 2026-11-26 20:05 UTC on the monitoring server: 12 episodes
-(≥ 3 per scenario) on the real targets, then export, training of an AWS model (MLflow on the
-server) and upload of dataset + reports to `s3://pmims-artifacts-…/datasets/aws/`.
-Results will be added here from those reports.
+`deploy/aws-datagen.sh` started 2026-11-26 20:05 UTC on the monitoring server: 12 episodes on
+the real EC2 targets (scheduled: 4 × disk_fill, 3 × service_crash, 3 × cpu_spike,
+2 × memory_leak), then export, training of an AWS model (MLflow on the server) and upload of
+dataset + reports to `s3://pmims-artifacts-…/datasets/aws/` (`make aws-results`).
+
+**Observed so far** (run log, 2026-11-26, UTC) – every fault reached its failure condition on
+real hosts and recovered:
+
+| Scenario | Host | Fault start | Failure | Ramp → failure |
+|---|---|---|---|---|
+| service_crash | target-1 | 20:15:00 | 20:28:42 | 13.7 min |
+| memory_leak | target-2 | 20:18:30 | 20:31:33 | 13.1 min |
+| memory_leak | target-1 | 20:40:39 | 20:58:28 | 17.8 min |
+| service_crash | target-2 | 20:45:33 | 21:00:43 | 15.2 min |
+| disk_fill | target-2 | 21:12:26 | 21:24:29 | 12.1 min |
+| cpu_spike | target-1 | 21:10:04 | 21:25:08 | 15.1 min |
+| disk_fill | target-1 | 21:39:38 | 21:51:11 | 11.6 min |
+| cpu_spike | target-2 | 21:41:08 | 21:56:27 | 15.3 min |
+
+The memory leak on a real 1 GB host reached ≥ 95 % and was removed without the host, its
+containers or the SSM agent being affected. Model metrics (precision/recall/F1, lead time vs
+classic rules, false alarms/hour) for the AWS model will be added from the run's
+`data/eval/*/metrics.json` once its training step has finished – not before.
