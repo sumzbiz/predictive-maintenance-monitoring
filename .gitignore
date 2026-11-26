@@ -47,6 +47,9 @@ mlartifacts/
 mlflow.db
 models/*.joblib
 models/*.pkl
+# Rendered Alertmanager configs + notification secrets (from .env)
+monitoring/alertmanager/generated/
+monitoring/alertmanager/generated-example/
 *.parquet
 *.feather
 

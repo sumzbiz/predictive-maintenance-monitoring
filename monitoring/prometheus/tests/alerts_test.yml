@@ -1,0 +1,93 @@
+# Unit tests for the alert rules: `promtool test rules alerts_test.yml` (make validate-config).
+# They prove the "2+ evaluations" requirement (nothing fires before `for:` has elapsed) and that
+# the labels/annotations the remediation service and the notifications rely on are rendered.
+rule_files:
+  - ../rules/common/predictive.yml
+  - ../rules/common/classic.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: classifier alert fires after 2 minutes, with the most likely failure type
+    interval: 30s
+    input_series:
+      - series: 'pmims_failure_probability{host="target-1",failure_type="any"}'
+        values: "0.2 0.2 0.7x12"
+      - series: 'pmims_failure_probability{host="target-1",failure_type="disk_fill"}'
+        values: "0.1 0.1 0.6x12"
+      - series: 'pmims_failure_probability{host="target-1",failure_type="cpu_spike"}'
+        values: "0.1 0.1 0.1x12"
+    alert_rule_test:
+      - eval_time: 2m # condition true since 1m -> still pending
+        alertname: FailurePredicted
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: FailurePredicted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: predictive
+              host: target-1
+              failure_type: disk_fill
+            exp_annotations:
+              summary: "target-1: disk_fill predicted within 30 minutes"
+              confidence: "70%"
+              reason: "The failure classifier recognises the build-up pattern of disk_fill in the last 15 minutes of metrics (most likely type: 60%)."
+              predicted_time: "within 30 minutes"
+              suggested_action: "clean_old_logs"
+
+  - name: a short spike does not fire (false-alarm protection)
+    interval: 30s
+    input_series:
+      - series: 'pmims_failure_probability{host="target-2",failure_type="any"}'
+        values: "0.1 0.9 0.9 0.9 0.1x10"
+      - series: 'pmims_failure_probability{host="target-2",failure_type="memory_leak"}'
+        values: "0.1 0.9 0.9 0.9 0.1x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FailurePredicted
+        exp_alerts: []
+
+  - name: forecast alert with the remaining time in the message
+    interval: 30s
+    input_series:
+      - series: 'pmims_time_to_exhaustion_hours{host="target-2",resource="memory"}'
+        values: "168 168 0.5x12"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ResourceExhaustionPredicted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: predictive
+              host: target-2
+              resource: memory
+              failure_type: memory_leak
+            exp_annotations:
+              summary: "target-2: memory will reach 95 % in 30m 0s"
+              confidence: "trend forecast (Holt)"
+              reason: "The memory usage trend of the last 30 minutes reaches the critical level (95 %) in 30m 0s."
+              predicted_time: "in 30m 0s"
+              suggested_action: "restart_container"
+
+  - name: reactive disk alert (the baseline) fires only once the disk IS full
+    interval: 30s
+    input_series:
+      - series: 'pmims:disk_utilisation:ratio{host="target-1"}'
+        values: "0.90 0.93 0.97x6"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: DiskFull
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: DiskFull
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              kind: reactive
+              host: target-1
+              failure_type: disk_fill
+            exp_annotations:
+              summary: "Disk on target-1 is 97% full"
+              reason: "Disk usage above 95 %"
+              suggested_action: "clean_old_logs"

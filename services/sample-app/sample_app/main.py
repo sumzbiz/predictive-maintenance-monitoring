@@ -5,7 +5,10 @@ target. It is deliberately simple; what matters is that it behaves like a real s
 
 * it serves HTTP requests with realistic latency and a small background error rate,
 * it exposes Prometheus metrics (request count, errors, latency histogram) on /metrics,
-* it writes a log file to DATA_DIR/logs, which the "clean old logs" remediation action targets.
+* it writes a log file to DATA_DIR/logs, which the "clean old logs" remediation action targets,
+* it can be degraded on purpose by the chaos toolkit through a fault-injection FILE
+  (DATA_DIR/chaos/fault.json: extra error rate + extra latency). A file instead of an HTTP
+  endpoint means nobody can degrade the app over the network; you need access to the host.
 
 Run locally:  uvicorn sample_app.main:app --port 8000
 """
@@ -39,6 +42,7 @@ HOST_NAME = os.getenv("PMIMS_HOST", "unknown")  # logical host name, e.g. "targe
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))  # where log files are written
 BASE_ERROR_RATE = float(os.getenv("BASE_ERROR_RATE", "0.01"))  # 1 % background errors
 WORK_ITERATIONS = int(os.getenv("WORK_ITERATIONS", "2000"))  # CPU work per request
+FAULT_FILE = DATA_DIR / "chaos" / "fault.json"  # written only by the chaos toolkit
 
 # ---------------------------------------------------------------------------
 # Prometheus metrics
@@ -101,6 +105,71 @@ def build_logger() -> logging.Logger:
 logger = build_logger()
 
 
+# ---------------------------------------------------------------------------
+# Fault injection (used by the "service_crash" chaos scenario to degrade the app first)
+# ---------------------------------------------------------------------------
+class FaultInjector:
+    """Reads the optional fault file and exposes the extra error rate / latency to apply.
+
+    The file is re-checked at most every `check_interval` seconds and only re-parsed when its
+    modification time changes, so the cost per request is negligible. A missing file means
+    "no fault"; a broken file keeps the previous values.
+
+    The chaos agent rewrites the file every 5 s. A file older than `stale_after` seconds means
+    the agent is gone (e.g. the container was restarted by remediation), so it is ignored:
+    like a real degradation, a restart clears it instead of it surviving forever on disk.
+    """
+
+    def __init__(
+        self, path: Path, check_interval: float = 2.0, stale_after: float = 30.0, wall=time.time
+    ) -> None:
+        self.path = path
+        self.check_interval = check_interval
+        self.stale_after = stale_after
+        self.wall = wall
+        self.error_rate = 0.0
+        self.extra_latency_ms = 0.0
+        self._last_check = float("-inf")
+        self._mtime: float | None = None
+
+    def refresh(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        if now - self._last_check < self.check_interval:
+            return
+        self._last_check = now
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:  # no fault file -> healthy
+            mtime = None
+        if mtime is None or self.wall() - mtime > self.stale_after:
+            if self._mtime is not None:
+                logger.info("fault injection cleared", extra={"extra_fields": {"event": "fault"}})
+            self.error_rate, self.extra_latency_ms, self._mtime = 0.0, 0.0, None
+            return
+        if mtime == self._mtime:
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.error_rate = min(max(float(data.get("error_rate", 0.0)), 0.0), 1.0)
+            self.extra_latency_ms = min(max(float(data.get("extra_latency_ms", 0.0)), 0.0), 5000.0)
+            self._mtime = mtime
+        except (OSError, ValueError, TypeError, AttributeError):
+            return  # half-written or invalid file: keep the previous values
+        logger.warning(
+            "fault injection active",
+            extra={
+                "extra_fields": {
+                    "event": "fault",
+                    "error_rate": round(self.error_rate, 3),
+                    "extra_latency_ms": round(self.extra_latency_ms, 1),
+                }
+            },
+        )
+
+
+FAULTS = FaultInjector(FAULT_FILE)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     logger.info("sample-app starting", extra={"extra_fields": {"event": "startup"}})
@@ -132,12 +201,15 @@ async def record_metrics(request: Request, call_next):
             LATENCY.labels(request.method, path).observe(elapsed)
 
 
-def simulated_work() -> str:
+def simulated_work(extra_latency_ms: float = 0.0) -> str:
     """A little CPU work (hashing) plus I/O-like waiting, like a real request handler."""
     digest = b"pmims"
     for _ in range(WORK_ITERATIONS):
         digest = hashlib.sha256(digest).digest()
-    time.sleep(random.uniform(0.005, 0.03))  # noqa: S311 - simulation, not crypto
+    wait = random.uniform(0.005, 0.03)  # noqa: S311 - simulation, not crypto
+    if extra_latency_ms:
+        wait += extra_latency_ms / 1000 * random.uniform(0.5, 1.5)  # noqa: S311
+    time.sleep(wait)
     return digest.hex()[:12]
 
 
@@ -148,8 +220,10 @@ def root() -> dict:
 
 @app.get("/api/items")
 def items() -> Response:
-    token = simulated_work()
-    if random.random() < BASE_ERROR_RATE:  # noqa: S311 - simulation, not crypto
+    FAULTS.refresh()
+    token = simulated_work(FAULTS.extra_latency_ms)
+    error_rate = max(BASE_ERROR_RATE, FAULTS.error_rate)
+    if random.random() < error_rate:  # noqa: S311 - simulation, not crypto
         logger.error("item lookup failed", extra={"extra_fields": {"path": "/api/items"}})
         return JSONResponse({"error": "internal error"}, status_code=500)
     return JSONResponse({"items": [token], "host": HOST_NAME})

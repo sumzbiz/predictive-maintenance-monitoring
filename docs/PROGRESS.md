@@ -6,9 +6,9 @@ Updated at the end of every phase: **done / next / blockers**.
 |---|---|
 | 0 – Plan | ✅ done |
 | 1 – Local stack | ✅ done |
-| 2 – Chaos + data | ⬜ |
-| 3 – ML | ⬜ |
-| 4 – Alerting + remediation | ⬜ |
+| 2 – Chaos + data | ✅ done (8 failure episodes, 2 per type, ~3.4 h per host) |
+| 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
+| 4 – Alerting + remediation | 🔄 implemented + unit-tested; end-to-end test pending |
 | 5 – AWS | ⬜ (approval gate: plan + cost before apply) |
 | 6 – CI/CD | ⬜ |
 | 7 – Evaluation | ⬜ |
@@ -95,3 +95,84 @@ Updated at the end of every phase: **done / next / blockers**.
 ### Blockers (later phases)
 - Same as Phase 0: `gh auth login` (Phase 6), `aws configure --profile pmims` (Phase 5),
   Slack/Telegram values in `.env` (Phase 4).
+
+---
+
+## Phases 2–3 – Chaos, data, ML (2026-11-26) + Phase 4 implementation
+
+### Dataset (Phase 2)
+- Two runs (2026-11-24 and 2026-11-26), both cut short by outside events (see problems 1, 2
+  and 6): **10 episodes, 8 reached failure — 2 each of disk_fill, memory_leak, cpu_spike,
+  service_crash** (fault ramps 12.7–18.5 min); 1 614 feature rows (15 s) over both hosts,
+  ~3.4 h per host. Files: `data/raw/metrics_local_20261124T0433.csv`,
+  `data/labels/chaos_events.jsonl` (gitignored). The smoke-test episodes
+  (`smoke_events.jsonl`) are excluded from the dataset (problem 7).
+
+### Model results (Phase 3) — out-of-fold, grouped + stratified 5-fold CV, `make train`
+MLflow run `train-20261126-180529`, model `pmims-failure-predictor` **version 2 → production**
+(version 1 was trained before problem 7 was fixed).
+
+| Metric | ML (predictive) | Classic threshold rules |
+|---|---|---|
+| Precision / recall / F1 (rows, horizon 30 min) | 0.94 / 0.96 / **0.95** | – |
+| False-alarm rate (normal rows flagged) | 4.9 % | – |
+| Failure type correct (pre-failure rows) | 95.5 % | – |
+| Failures alerted BEFORE they happened | **8 / 8** | 0 / 8 |
+| Median lead time (alert → failure) | **+13.3 min** | −0.6 min (after) |
+| False alarms per hour of normal operation | 0.81 (2 in 2.46 h) | 0 |
+| Time-to-exhaustion median abs. error (last 30 min) | Holt **0.45 min** | linear fit 74 min |
+
+Both remaining ML false alarms occurred 8–9 min after an experiment ended, with P just above
+the threshold (0.50–0.68): the 15-min rolling features still contain the recovery. With only 8
+episodes there are few such examples to learn from; recorded as a limitation, threshold not
+tuned on so small a sample. All numbers are small-sample estimates (8 episodes); Phase 7 repeats
+every scenario on AWS. Reports: `data/eval/20261126-180529/`, notebooks `notebooks/*.ipynb`.
+
+### Done (code + unit tests)
+- **Phase 2 – chaos toolkit:** `chaos/agent.py` (runs on the target, ramps a fault up gradually:
+  disk fill, memory leak, CPU via stress-ng, service degradation → crash), `chaos/run.py`
+  (one labelled episode: start / failure / stop / recovered, failure detected from Prometheus
+  with the same thresholds as the classic alerts), `chaos/generate_dataset.py` (multi-hour
+  schedule on both targets), `chaos/export_dataset.py` (pmims:* series → CSV). Smoke test of
+  all four scenarios passed (failure reached, clean recovery, Grafana annotations).
+- **Phase 3 – ML:** features (rolling mean/std, 5/15-min slopes, time-of-day), labels (30-min
+  horizon), RandomForest classifier, per-host IsolationForest, Holt time-to-exhaustion forecast,
+  grouped + stratified cross-validation, alert-level evaluation (lead time, false alarms/hour,
+  classic-rule baseline), MLflow logging + promotion gate, online ML service, notebooks generator.
+- **Phase 4 – alerting/remediation:** predictive rules (FailurePredicted,
+  ResourceExhaustionPredicted, AnomalyDetected, PredictionsStale) with `promtool` unit tests;
+  Alertmanager config rendered from `.env` (Slack configured; secrets via `*_file`, gitignored);
+  remediation service (allowlist, fixed policy, known hosts, cooldown, rate limit, DRY_RUN
+  default, audit log); "Predictions & Remediation" dashboard; `scripts/e2e.py`.
+
+### Problems met and their root causes
+1. **The PC went to sleep for ~8.5 h during the dataset run** (Docker Desktop suspended):
+   Prometheus has a gap. Root-cause fix in the features: rows without `pmims:app_up` (= no
+   monitoring at all) are dropped instead of becoming fake all-zero "normal" rows.
+   Prevention: `scripts/keep_awake.ps1` (SetThreadExecutionState while the run is active).
+2. **The dataset run died when the developer session ended** (it was a child process of the
+   terminal): only 4 episodes (2× cpu_spike, 2× memory_leak) were recorded. Fix: `make data-gen`
+   now runs the generator in its own container (`pmims-datagen`, compose profile `tools`) on
+   the Docker engine, independent of any terminal; `--first` schedules the missing scenarios
+   first; the final export covers every labelled episode (earlier runs included).
+3. **GroupKFold put all episodes of one failure type into the same test fold** → the model was
+   tested on a type it never saw (F1 = 0 on synthetic data). Fix: StratifiedGroupKFold.
+4. **A restarted container kept a stale fault file** → the app would stay degraded forever
+   after a remediation restart. Fix: the app ignores a fault file not refreshed for 30 s, and
+   the agent's `stop` cleans up after a dead fault (and never kills a reused PID).
+5. **A Slack webhook URL was written into the tracked `.env.example`** (not committed): moved
+   into the gitignored `.env`, `.env.example` restored to placeholders.
+6. **Run 2 was stopped early** (17:57 IST: Docker Desktop received a stop, then the machine had an
+   unexpected shutdown later): 4 of its 6 episodes reached failure; the 2 interrupted ones are
+   excluded automatically (no failure reached). The owner needed the PC for an exam.
+7. **Smoke-test faults were labelled as "normal" data** (they are in a separate label file but
+   inside the exported time range): 6 "false alarms" were in fact real smoke-test failures, and
+   their rows were training negatives. Fix: `train.py --exclude-labels` drops the windows of
+   smoke / end-to-end tests. F1 rose from 0.76 to 0.95 and classic false alarms from 0.63/h to 0.
+
+### Next
+- Phase 4 verification: `make e2e-local` (chaos → predictive alert → Slack → remediation log →
+  recovery), then commit Phase 4.
+
+### Blockers
+- Later phases: `aws configure --profile pmims` (Phase 5), `gh auth login` (Phase 6).

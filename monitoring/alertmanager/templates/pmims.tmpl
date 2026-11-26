@@ -1,0 +1,33 @@
+{{/*
+  PMIMS notification templates (Slack + Telegram).
+  Every message answers: which host, what is (going to be) wrong, how sure we are,
+  when it is expected, and what to do about it.
+*/}}
+
+{{ define "pmims.title" -}}
+[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}{{ if .CommonLabels.host }} on {{ .CommonLabels.host }}{{ end }}
+{{- end }}
+
+{{ define "pmims.text" -}}
+{{ range .Alerts -}}
+*{{ .Annotations.summary }}*
+• Host: `{{ .Labels.host }}`   Kind: {{ .Labels.kind }}   Severity: {{ .Labels.severity }}
+• Reason: {{ .Annotations.reason }}
+{{ if .Annotations.confidence }}• Confidence: {{ .Annotations.confidence }}
+{{ end }}{{ if .Annotations.predicted_time }}• Expected: {{ .Annotations.predicted_time }}
+{{ end }}• Suggested action: `{{ .Annotations.suggested_action }}` (remediation service decides; DRY_RUN by default)
+• Since: {{ .StartsAt.Format "15:04:05 MST" }}{{ if eq .Status "resolved" }} – resolved {{ .EndsAt.Format "15:04:05 MST" }}{{ end }}
+{{ end -}}
+{{- end }}
+
+{{ define "pmims.telegram" -}}
+{{ if eq .Status "firing" }}🔶{{ else }}✅{{ end }} <b>{{ template "pmims.title" . }}</b>
+{{ range .Alerts }}
+<b>{{ .Annotations.summary }}</b>
+Host: <code>{{ .Labels.host }}</code> | {{ .Labels.kind }} | {{ .Labels.severity }}
+Reason: {{ .Annotations.reason }}
+{{ if .Annotations.confidence }}Confidence: {{ .Annotations.confidence }}
+{{ end }}{{ if .Annotations.predicted_time }}Expected: {{ .Annotations.predicted_time }}
+{{ end }}Suggested action: <code>{{ .Annotations.suggested_action }}</code>
+{{ end -}}
+{{- end }}

@@ -65,3 +65,47 @@ def test_alert_rules_have_required_annotations():
                     assert "for" in rule, rule["alert"]  # never fire on a single evaluation
                     for key in ("summary", "reason", "suggested_action"):
                         assert key in rule["annotations"], (rule["alert"], key)
+
+
+def exported_metric_names() -> set[str]:
+    """pmims_* metric names declared by the Python services (Gauge/Counter definitions)."""
+    names = set()
+    for path in (ROOT / "services").rglob("*.py"):
+        names |= set(re.findall(r'(?:Gauge|Counter)\(\s*"(pmims_[a-z0-9_]+)"', path.read_text()))
+    return names
+
+
+def test_every_pmims_metric_used_by_rules_and_dashboards_is_exported():
+    exported = exported_metric_names()
+    exprs = [
+        tgt["expr"]
+        for board in dashboards()
+        for panel in board["panels"]
+        for tgt in panel.get("targets", [])
+    ]
+    for path in (MON / "prometheus" / "rules").rglob("*.yml"):
+        for group in yaml.safe_load(path.read_text())["groups"]:
+            exprs += [r["expr"] for r in group["rules"]]
+    for expr in exprs:
+        for name in re.findall(r"\b(pmims_[a-z0-9_]+)", expr):
+            base = re.sub(r"_total$", "", name)
+            assert name in exported or base in exported, f"{name} is not exported by a service"
+
+
+def test_alertmanager_render_only_configured_channels_and_no_inline_secrets(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import render_alertmanager
+
+    config, secrets = render_alertmanager.render({}, "http://r/webhook")
+    parsed = yaml.safe_load(config)
+    assert [r["name"] for r in parsed["receivers"]] == ["remediation", "notify"]
+    assert parsed["route"]["routes"][0]["receiver"] == "remediation"
+    assert secrets == {}
+
+    env = {"SLACK_WEBHOOK_URL": "https://hooks.example/SECRET", "TELEGRAM_BOT_TOKEN": "1:SECRET"}
+    env["TELEGRAM_CHAT_ID"] = "42"
+    config, secrets = render_alertmanager.render(env, "http://r/webhook")
+    assert "SECRET" not in config  # secrets are referenced by file, never inlined
+    assert set(secrets) == {"slack_webhook_url", "telegram_bot_token"}
+    notify = yaml.safe_load(config)["receivers"][1]
+    assert notify["telegram_configs"][0]["chat_id"] == 42
