@@ -57,14 +57,26 @@ class Watcher(threading.Thread):
         self.stop = threading.Event()
         self.first_alert: dict[str, float] = {}  # alertname -> first time seen firing
         self.alert_kind: dict[str, str] = {}
+        # Alerts already firing when the test starts are NOT caused by this experiment (found
+        # the hard way: a stale false alarm was counted as a 13.6 min "prediction" on AWS).
+        # They only count if they resolve and then fire again during the test.
+        self.preexisting: set[str] | None = None
         self.max_risk = 0.0
         self.remediation: dict | None = None
 
     def poll(self) -> None:
         host = self.args.target
         firing = prom_query(self.args.prometheus, f'ALERTS{{alertstate="firing", host="{host}"}}')
+        names = {alert["metric"]["alertname"] for alert in firing}
+        if self.preexisting is None:
+            self.preexisting = set(names)
+            if names:
+                print(f"  ignoring alerts already firing at the start: {sorted(names)}")
+        self.preexisting &= names  # an alert that resolved may count when it fires again
         for alert in firing:
             name = alert["metric"]["alertname"]
+            if name in self.preexisting:
+                continue
             self.first_alert.setdefault(name, time.time())
             self.alert_kind[name] = alert["metric"].get("kind", "")
         risk = prom_query(
