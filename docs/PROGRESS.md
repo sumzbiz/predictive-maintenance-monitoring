@@ -9,10 +9,10 @@ Updated at the end of every phase: **done / next / blockers**.
 | 2 – Chaos + data | ✅ done (8 failure episodes, 2 per type, ~3.4 h per host) |
 | 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
 | 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead; Slack delivery verified) |
-| 5 – AWS | ⬜ (approval gate: plan + cost before apply) |
-| 6 – CI/CD | ⬜ |
-| 7 – Evaluation | ⬜ |
-| 8 – Documentation | ⬜ |
+| 5 – AWS | ✅ deployed + smoke test PASS; e2e PASS (forecast-only, 9.7 min lead) |
+| 6 – CI/CD | 🔄 workflows + OIDC Terraform ready; blocked: `gh auth login` (owner) |
+| 7 – Evaluation | 🔄 AWS dataset run in progress on the monitoring server |
+| 8 – Documentation | 🔄 README, ARCHITECTURE, RESULTS, VIVA_NOTES, RUNBOOK, DEMO drafted |
 
 ---
 
@@ -204,8 +204,61 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
   the likely cause of the earlier intermittent DNS failures inside Docker.
 
 ### Next
-- Phase 5 (AWS): needs `aws configure --profile pmims`; plan + cost estimate before any apply.
+- Phase 5 (AWS) – done, see below.
 
-### Blockers
-- Later phases: `aws configure --profile pmims` (Phase 5),
-  `gh auth login` (Phase 6).
+---
+
+## Phase 5 – AWS (2026-11-27)
+
+### Done
+- **Credentials:** the account's `default` profile held ROOT access keys; with the owner's
+  approval they were used once to create the IAM user `pmims-deployer` with a scoped policy
+  (`infra/iam/deployer-scope-policy.json`: IAM changes only on `pmims-*` roles/profiles/policies
+  + GitHub OIDC; attachable managed policies limited) + EC2/S3/DynamoDB/SSM/ECR policies. Its
+  key was written straight into the `pmims` profile, never printed. Root keys are not used.
+- **Terraform:** bootstrap (state bucket + lock table) and envs/dev (44 resources: VPC, public
+  subnet, 2 SGs, 2 × t3.micro targets, 1 × t3.small monitoring, 3 instance roles, S3 artifacts
+  bucket, 3 ECR repos). Plan + cost (≈ $0.066/h, ≈ $48/month 24×7) shown and **approved by the
+  owner** before the first apply. Checkov: 215 passed, 0 failed, 17 skips with written reasons.
+- **Deploy** (`make deploy`): images → ECR (immutable git-SHA tags), secrets → SSM Parameter
+  Store, release bundle → S3, stacks started via SSM Run Command (no SSH anywhere).
+- **Smoke test** (`make smoke`, on the server via SSM): ALL CHECKS PASSED (12 targets UP via EC2
+  service discovery, all 7 series for both hosts, both dashboards with data).
+- **End-to-end on AWS** (disk_fill, target-1): ResourceExhaustionPredicted **9.7 min before** the
+  failure, remediation `clean_old_logs` decided (dry-run, SSM executor), DiskFull 1.9 min after
+  the failure, recovered. Details in RESULTS.md §3.
+
+### Problems met and their root causes
+1. **`terraform apply`: 400 on a security-group rule** – AWS rejects `'` in rule descriptions
+   ("operator's"). Fixed the text; the re-apply created only the missing rule.
+2. **`count` depended on a value known only after apply** (the IAM policy JSON) – replaced by an
+   explicit boolean input (`attach_extra_policy`).
+3. **The locally trained classifier does not transfer to EC2** – risk 0.75–0.77 on healthy hosts
+   (same series names, different distributions: memory ≈ 55 % on a 1 GB host vs ≈ 15 % in a
+   256 MB container). Disabled on AWS; the deploy no longer ships it; an AWS model is trained
+   from AWS episodes on the server (`deploy/aws-datagen.sh`). The forecast transfers.
+4. **The e2e test counted a stale alert as a prediction** (13.6 min reported): the disabled
+   model's false alarm was still firing at the start. The verified lead time from the alert
+   history is 9.7 min; e2e.py now ignores alerts already firing at the start.
+5. **AWS hosts run Python 3.9** (Amazon Linux 2023) – `datetime.UTC` (3.11+) replaced; all
+   scripts that run on hosts are compiled and imported under 3.9 in a check.
+
+## Phase 6 – CI/CD (prepared, blocked)
+- `.github/workflows/ci.yml` (pre-commit incl. gitleaks + history scan, pytest + coverage,
+  promtool/amtool + rule tests, docker build + Trivy, terraform validate + Checkov),
+  `cd.yml` (OIDC → ECR → SSM deploy → smoke, only if `AWS_DEPLOY=true`), `retrain.yml` (weekly,
+  on the server). actionlint clean.
+- `infra/modules/github_oidc`: OIDC provider + CD role limited to this repo's main branch /
+  `dev` environment; created when `github_repository` is set (no infra change until then).
+- **Blocked:** creating the private repo and pushing needs `gh auth login` by the owner.
+
+## Phase 7 – AWS evaluation (running)
+- `deploy/aws-datagen.sh` started 2026-11-26 20:05 UTC on the monitoring server (systemd unit
+  `pmims-aws-datagen`, independent of any laptop session): 12 episodes (≥ 3 per scenario),
+  export, training + evaluation in the ml-service container (MLflow on the server, automatic
+  promotion), results to `s3://pmims-artifacts-…/datasets/aws/`. Notifications silenced for
+  the run (Alertmanager silence until 00:05 UTC).
+
+### Blockers / owner actions
+- `gh auth login` in WSL (Phase 6).
+- **`make destroy` when done** – the AWS environment bills ≈ $0.066/h while it is up.
