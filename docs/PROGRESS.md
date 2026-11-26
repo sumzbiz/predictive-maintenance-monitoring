@@ -8,7 +8,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 1 – Local stack | ✅ done |
 | 2 – Chaos + data | ✅ done (8 failure episodes, 2 per type, ~3.4 h per host) |
 | 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
-| 4 – Alerting + remediation | 🔄 implemented + unit-tested; end-to-end test pending |
+| 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead); Slack delivery blocked by the Slack app setting `messages_tab_disabled` |
 | 5 – AWS | ⬜ (approval gate: plan + cost before apply) |
 | 6 – CI/CD | ⬜ |
 | 7 – Evaluation | ⬜ |
@@ -170,9 +170,39 @@ every scenario on AWS. Reports: `data/eval/20261126-180529/`, notebooks `noteboo
    their rows were training negatives. Fix: `train.py --exclude-labels` drops the windows of
    smoke / end-to-end tests. F1 rose from 0.76 to 0.95 and classic false alarms from 0.63/h to 0.
 
+---
+
+## Phase 4 – Alerting + remediation, end-to-end verification (2026-11-27)
+
+`scripts/e2e.py --scenario disk_fill --target target-1 --ramp-minutes 15` (run in the
+chaos-runner container; model v2; remediation DRY_RUN). Times UTC, 2026-11-26:
+
+| Time | Event |
+|---|---|
+| 18:18:33 | chaos disk_fill started on target-1 |
+| 18:21:48 | **PREDICTIVE alerts** FailurePredicted + ResourceExhaustionPredicted |
+| 18:22:12 | remediation: `clean_old_logs` decided (dry-run; exact `docker exec` logged) |
+| 18:34:04 | FAILURE (disk ≥ 95 %) |
+| 18:35:24 | reactive alert DiskFull (+1.3 min after the failure) |
+| 18:37:36 | recovered |
+
+**Lead time 12.3 min**, max failure risk 97 %. A second remediation for the same host/action
+inside the 10-min cooldown was correctly skipped. Checks: predictive alert before failure ✅,
+remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_target-1_1795717113.json`.
+
+### Problems met
+- **Slack delivery failed** (Alertmanager counters: 14 of 15 attempts failed):
+  1. Slack answers `500 messages_tab_disabled`: the webhook belongs to a Slack app whose
+     "Messages Tab" is disabled (webhook posting into the app's DM). Owner action: enable it in
+     the app's *App Home* settings, or create the webhook for a channel.
+  2. Intermittent `lookup hooks.slack.com: no such host` inside Docker after the machine's
+     restart (network/DNS); Alertmanager retries automatically.
+  The webhook path itself (Alertmanager → remediation service) delivered 4/4.
+
 ### Next
-- Phase 4 verification: `make e2e-local` (chaos → predictive alert → Slack → remediation log →
-  recovery), then commit Phase 4.
+- Re-test Slack once the app setting is fixed (one test alert).
+- Phase 5 (AWS): needs `aws configure --profile pmims`; plan + cost estimate before any apply.
 
 ### Blockers
-- Later phases: `aws configure --profile pmims` (Phase 5), `gh auth login` (Phase 6).
+- Slack app setting (owner). Later phases: `aws configure --profile pmims` (Phase 5),
+  `gh auth login` (Phase 6).
