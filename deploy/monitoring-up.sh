@@ -49,6 +49,9 @@ done
 if [ -d /opt/pmims/current/data ] && [ ! -L /opt/pmims/current/data ]; then
   cp -an /opt/pmims/current/data/. /opt/pmims/data/ # migrate the previous release's data once
 fi
+# train.py runs in the ml-service image as uid 10001 and writes reports + model files here.
+mkdir -p /opt/pmims/data/eval /opt/pmims/data/models
+chown -R 10001:10001 /opt/pmims/data/eval /opt/pmims/data/models
 
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
 docker compose --env-file .env pull --quiet

@@ -28,14 +28,15 @@ jobs:
           MON=$(aws ec2 describe-instances \
             --filters Name=tag:Project,Values=pmims Name=tag:Role,Values=monitoring Name=instance-state-name,Values=running \
             --query 'Reservations[0].Instances[0].InstanceId' --output text)
-          # shellcheck disable=SC2016 # SCRIPT runs on the server: $PWD must expand THERE
           # Export is best effort (Prometheus may no longer hold old episodes; the exporter never
           # overwrites a larger dataset); training then uses every stored metrics_*.csv.
+          # The script runs on the server: every line ends with && / || or a backslash.
+          # shellcheck disable=SC2016 # $PWD must expand on the server, not here
           SCRIPT='set -o pipefail; cd /opt/pmims/current && mkdir -p data/raw data/logs &&
-            { python3 chaos/export_dataset.py --labels data/labels/aws_events.jsonl --env aws --prometheus http://localhost:9090
-              || echo "export: nothing new, training on the stored dataset"; } &&
-            docker compose --env-file .env run --rm -v "$PWD/data:/data" ml-service python train.py
-              --raw-dir /data/raw --labels /data/labels/aws_events.jsonl
+            { python3 chaos/export_dataset.py --labels data/labels/aws_events.jsonl --env aws --prometheus http://localhost:9090 ||
+              echo "export: nothing new, training on the stored dataset"; } &&
+            docker compose --env-file .env run --rm -v "$PWD/data:/data" ml-service python train.py \
+              --raw-dir /data/raw --labels /data/labels/aws_events.jsonl \
               --exclude-labels /data/labels/e2e_events.jsonl --models-dir /data/models 2>&1 | tail -40'
           CID=$(aws ssm send-command --document-name AWS-RunShellScript --instance-ids "$MON" \
             --parameters "$(jq -n --arg c "$SCRIPT" '{commands: [$c], executionTimeout: ["3600"]}')" \
