@@ -66,6 +66,7 @@ module "github_oidc" {
   source               = "../../modules/github_oidc"
   count                = var.github_repository == "" ? 0 : 1
   repository           = var.github_repository
+  subject_prefix       = var.github_oidc_subject_prefix
   region               = var.region
   state_bucket_arn     = "arn:aws:s3:::pmims-tfstate-${data.aws_caller_identity.current.account_id}-${var.region}"
   artifacts_bucket_arn = module.artifacts.bucket_arn

@@ -42,3 +42,9 @@ variable "github_repository" {
   type        = string
   default     = ""
 }
+
+variable "github_oidc_subject_prefix" {
+  description = "OIDC subject prefix of that repository (immutable form with ids; \"\" = repo:<owner>/<name>)"
+  type        = string
+  default     = ""
+}

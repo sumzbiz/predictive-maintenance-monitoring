@@ -134,11 +134,33 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or REPO / "data" / "raw" / f"metrics_{args.env}_{stamp}.csv"
 
     rows = collect(args.prometheus.rstrip("/"), start, end, args.step)
+    if not rows:
+        # e.g. a fresh Prometheus, or retention already dropped the range: keep what we have.
+        print("Prometheus returned no rows for this range - nothing written.", file=sys.stderr)
+        return 1
+    out = keep_larger_dataset(out, len(rows))
     count = write_csv(rows, out)
     hosts = sorted({host for _, host in rows})
     hours = (end - start) / 3600
     print(f"Wrote {count} rows ({hours:.2f} h, hosts: {', '.join(hosts)}) to {out}")
-    return 0 if count else 1
+    return 0
+
+
+def keep_larger_dataset(out: Path, new_rows: int) -> Path:
+    """Never replace a dataset with a smaller re-export of the same range.
+
+    A re-export (weekly retrain) reuses the file name of the first export. If Prometheus no
+    longer holds part of the range (retention, rebuilt server), the new export is smaller - it
+    then goes to a separate file; training merges all metrics_*.csv and drops duplicates.
+    """
+    if not out.exists():
+        return out
+    with out.open(encoding="utf-8") as fh:
+        existing_rows = max(sum(1 for _ in fh) - 1, 0)  # minus the header
+    if new_rows >= existing_rows:
+        return out
+    stamp = dt.datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    return out.with_name(f"{out.stem}_reexport{stamp}{out.suffix}")
 
 
 if __name__ == "__main__":

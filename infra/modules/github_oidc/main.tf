@@ -5,6 +5,12 @@
 # -----------------------------------------------------------------------------
 data "aws_caller_identity" "current" {}
 
+# Immutable subjects contain the numeric owner/repo ids, so a deleted and re-created repository
+# with the same name can NOT deploy - no wildcard is used for the ids on purpose.
+locals {
+  subject = var.subject_prefix != "" ? var.subject_prefix : "repo:${var.repository}"
+}
+
 resource "aws_iam_openid_connect_provider" "github" {
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
@@ -26,8 +32,8 @@ data "aws_iam_policy_document" "trust" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.repository}:ref:refs/heads/main",
-        "repo:${var.repository}:environment:dev",
+        "${local.subject}:ref:refs/heads/main",
+        "${local.subject}:environment:dev",
       ]
     }
   }

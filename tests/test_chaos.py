@@ -256,6 +256,28 @@ def test_export_collects_aligned_rows_and_writes_csv(tmp_path):
     assert lines[2].split(",")[3] == ""  # NaN -> empty cell
 
 
+def test_export_never_overwrites_a_dataset_with_less_data(tmp_path, monkeypatch):
+    out = tmp_path / "metrics_aws_x.csv"
+    out.write_text("header\nrow1\nrow2\nrow3\n")  # 3 data rows
+    original = out.read_text()
+
+    # Empty result (fresh Prometheus): nothing written, exit code 1.
+    monkeypatch.setattr(export_dataset, "collect", lambda *a, **k: {})
+    assert export_dataset.main(["--start", "0", "--end", "60", "--out", str(out)]) == 1
+    assert out.read_text() == original
+
+    # Smaller re-export goes to a separate file; the original stays.
+    two = {(0, "target-1"): {"cpu": 0.1}, (15, "target-1"): {"cpu": 0.2}}
+    monkeypatch.setattr(export_dataset, "collect", lambda *a, **k: two)
+    assert export_dataset.main(["--start", "0", "--end", "60", "--out", str(out)]) == 0
+    assert out.read_text() == original
+    assert len(list(tmp_path.glob("metrics_aws_x_reexport*.csv"))) == 1
+
+    # A re-export with at least as much data replaces the file.
+    assert export_dataset.keep_larger_dataset(out, 3) == out
+    assert export_dataset.keep_larger_dataset(tmp_path / "new.csv", 0) == tmp_path / "new.csv"
+
+
 def test_parse_time_and_label_range(tmp_path):
     assert export_dataset.parse_time("100") == 100.0
     assert export_dataset.parse_time("1970-01-01T00:01:40Z") == 100.0
