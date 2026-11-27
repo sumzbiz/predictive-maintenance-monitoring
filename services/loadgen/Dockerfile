@@ -1,6 +1,12 @@
 # PMIMS load generator image (standard library only, no pip install needed).
 FROM python:3.12-slim-bookworm
 
+# Pull Debian security fixes newer than the base image (Trivy CI gate: e.g. linux-pam
+# CVE-2025-6020 was fixed in 1.5.2-6+deb12u3 before the python base image was rebuilt).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY loadgen.py .
