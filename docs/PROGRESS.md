@@ -10,7 +10,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
 | 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead; Slack delivery verified) |
 | 5 – AWS | ✅ deployed + smoke test PASS; e2e PASS (9.7 min forecast-only; 10.3 min with AWS model); destroyed 2026-11-27 |
-| 6 – CI/CD | 🔄 private repo created + pushed; first CI run fixed (see Phase 6) |
+| 6 – CI/CD | ✅ private repo; CI green (7/7 jobs, run 46023945241); CD/retrain gated off while AWS is down |
 | 7 – Evaluation | ✅ 12/12 AWS failures predicted (median lead 12.2 min, F1 0.96); 0 alerts in 15.5 h idle |
 | 8 – Documentation | 🔄 README, ARCHITECTURE, RESULTS, VIVA_NOTES, RUNBOOK, DEMO drafted |
 
@@ -245,7 +245,7 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
 5. **AWS hosts run Python 3.9** (Amazon Linux 2023) – `datetime.UTC` (3.11+) replaced; all
    scripts that run on hosts are compiled and imported under 3.9 in a check.
 
-## Phase 6 – CI/CD (prepared, blocked)
+## Phase 6 – CI/CD (2026-11-27)
 - `.github/workflows/ci.yml` (pre-commit incl. gitleaks + history scan, pytest + coverage,
   promtool/amtool + rule tests, docker build + Trivy, terraform validate + Checkov),
   `cd.yml` (OIDC → ECR → SSM deploy → smoke, only if `AWS_DEPLOY=true`), `retrain.yml` (weekly,
@@ -260,6 +260,10 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
      malicious commits in a 2026 supply-chain attack, so a tag is not a safe pin.
   2. pre-commit's `terraform_fmt` hook exited 127 – the lint job had no Terraform binary
      (only the terraform job installed it). Added `hashicorp/setup-terraform` to the lint job.
+  3. Trivy then failed for a real reason: 4 fixable HIGH (linux-pam CVE-2025-6020, fixed in
+     1.5.2-6+deb12u3) in all images, because the `python:3.12-slim-bookworm` base had not been
+     rebuilt yet; Python packages had 0 findings. Fix: `apt-get upgrade` layer in each
+     Dockerfile. CI run 46023945241: **all 7 jobs green**.
 - CD stays off (`AWS_DEPLOY` unset): the AWS environment was destroyed after Phase 7, so the
   OIDC role (created with the env) does not exist now. To enable: set `github_repository`,
   `make deploy`, then the repo variables `AWS_DEPLOY=true` and `AWS_DEPLOY_ROLE_ARN`.
