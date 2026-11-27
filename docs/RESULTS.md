@@ -86,28 +86,106 @@ alerts that were already firing (commit `0c642bc`).
 forecast falls below 60 min at ≈ 19:49 and ResourceExhaustionPredicted fires at 19:51, 9.7 min
 before the failure; DiskFull (red) fires only after it.*
 
-## 4. AWS evaluation (Phase 7) – in progress
+## 4. AWS evaluation (Phase 7)
 
-`deploy/aws-datagen.sh` started 2026-11-26 20:05 UTC on the monitoring server: 12 episodes on
-the real EC2 targets (scheduled: 4 × disk_fill, 3 × service_crash, 3 × cpu_spike,
-2 × memory_leak), then export, training of an AWS model (MLflow on the server) and upload of
-dataset + reports to `s3://pmims-artifacts-…/datasets/aws/` (`make aws-results`).
+**Run:** `deploy/aws-datagen.sh` on the monitoring server, 2026-11-26 20:05 → 23:17 UTC: 12 chaos
+episodes on the two real EC2 targets (t3.micro), then export, training of an AWS-specific model
+(MLflow on the server, run `train-20261126-231734`) and upload to
+`s3://pmims-artifacts-…/datasets/aws/` (fetched with `make aws-results`).
+**12 / 12 faults reached their failure condition** and recovered; 1 698 rows of 15 s
+(3.54 h per host); 1 test episode (the Phase 5 e2e) excluded from training.
 
-**Observed so far** (run log, 2026-11-26, UTC) – every fault reached its failure condition on
-real hosts and recovered:
+**Method:** identical to §1 – out-of-fold predictions from grouped + stratified 5-fold CV,
+alerts simulated as P ≥ 0.5 for 2 min, classic rules as baseline. Reports:
+`data/aws/eval/20261126-231727/` (`metrics.json`, `episodes.csv`, `forecast_errors.csv`).
+The new model passed the promotion gate (F1 ≥ 0.5, no production model yet) and became
+`pmims-failure-predictor` v1 @ `production` on the AWS MLflow; the ML service loaded it at
+23:17:39 UTC.
 
-| Scenario | Host | Fault start | Failure | Ramp → failure |
+| Metric | Predictive (ML) | Classic thresholds |
+|---|---|---|
+| Precision / Recall / F1 (rows, 30-min horizon) | 0.97 / 0.95 / **0.96** | – |
+| False-alarm rate (normal rows flagged) | 5.0 % | – |
+| Failure type identified correctly (pre-failure rows) | 96.9 % | – |
+| Failures alerted **before** they happened | **12 / 12** | 0 / 12 |
+| Lead time, median (mean) [min – max] | **+12.2 min** (+12.2) [+9.4 – +15.8] | −0.8 min (−2.0) |
+| False alarms per hour of normal operation (CV) | 0.50 (1 in 2.0 h) | 0 |
+
+**Per scenario** (lead time = alert before the failure; **MTTD** = fault start → first alert;
+**recovery** = cause removed → healthy again, measured with a 15 s poll):
+
+| Scenario | Runs | Lead time median (ML) | MTTD ML | MTTD classic | Recovery after fix |
+|---|---|---|---|---|---|
+| disk_fill | 4 | +10.8 min | 2.2 min | 13.8 min | 15–30 s |
+| service_crash | 3 | +12.5 min | 2.7 min | 15.9 min | 15 s |
+| cpu_spike | 3 | +12.9 min | 2.4 min | 19.9 min | 30 s |
+| memory_leak | 2 (+1 live, below) | +11.8 min | 3.7 min | never fired¹ | 15 s |
+| **all** | **12** | **+12.2 min** | **2.5 min** | 17.5 min (10 eps) | 15 s |
+
+¹ The classic memory rule needs > 95 % for 1 min; the leak was removed 15 s after the failure
+condition, so the reactive rule never fired at all – the predictive alert was the only alert.
+
+| Episode (UTC, 2026-11-26) | Host | Ramp → failure | ML lead | Classic lead |
 |---|---|---|---|---|
-| service_crash | target-1 | 20:15:00 | 20:28:42 | 13.7 min |
-| memory_leak | target-2 | 20:18:30 | 20:31:33 | 13.1 min |
-| memory_leak | target-1 | 20:40:39 | 20:58:28 | 17.8 min |
-| service_crash | target-2 | 20:45:33 | 21:00:43 | 15.2 min |
-| disk_fill | target-2 | 21:12:26 | 21:24:29 | 12.1 min |
-| cpu_spike | target-1 | 21:10:04 | 21:25:08 | 15.1 min |
-| disk_fill | target-1 | 21:39:38 | 21:51:11 | 11.6 min |
-| cpu_spike | target-2 | 21:41:08 | 21:56:27 | 15.3 min |
+| service_crash 20:15:00 | target-1 | 13.7 min | +11.0 | −0.8 |
+| memory_leak 20:18:30 | target-2 | 13.1 min | +9.6 | no alert |
+| memory_leak 20:40:39 | target-1 | 17.8 min | +14.0 | no alert |
+| service_crash 20:45:33 | target-2 | 15.2 min | +12.5 | −0.8 |
+| cpu_spike 21:10:04 | target-1 | 15.1 min | +12.9 | −4.9 |
+| disk_fill 21:12:26 | target-2 | 12.1 min | +9.7 | −0.8 |
+| disk_fill 21:39:38 | target-1 | 11.6 min | +9.4 | −0.8 |
+| cpu_spike 21:41:08 | target-2 | 15.3 min | +13.0 | −4.8 |
+| service_crash 22:05:54 | target-1 | 18.2 min | +14.8 | −0.9 |
+| disk_fill 22:14:12 | target-2 | 18.3 min | +15.8 | −0.7 |
+| disk_fill 22:39:37 | target-1 | 14.1 min | +11.9 | −0.8 |
+| cpu_spike 22:46:22 | target-2 | 14.3 min | +11.9 | −4.8 |
 
-The memory leak on a real 1 GB host reached ≥ 95 % and was removed without the host, its
-containers or the SSM agent being affected. Model metrics (precision/recall/F1, lead time vs
-classic rules, false alarms/hour) for the AWS model will be added from the run's
-`data/eval/*/metrics.json` once its training step has finished – not before.
+**Time-to-exhaustion forecast** (88 points): median absolute error **Holt 0.32 min** vs
+linear 78.8 min (mean 17.8 vs 67.7 min).
+
+**Live false-alarm check (out of sample).** After the run the AWS model served both healthy
+hosts for 15.5 h (2026-11-26 23:20 → 2026-11-27 14:50 UTC; Prometheus had all 3 720 samples
+per series). Result from the Prometheus alert history: **0 predictive alerts fired**,
+0 remediation actions. FailurePredicted went *pending* for a single 30 s evaluation three
+times (max risk 0.64 on target-1, 0.46 on target-2); the `for: 2m` rule stopped all three.
+ResourceExhaustionPredicted never went pending.
+
+**MTTR note.** Remediation stays in DRY-RUN, so in these runs the fault is removed by the
+chaos runner (after a hold of 0–6 min to make the failure observable). The numbers above
+show how fast the stack *recovers once the cause is removed* (≤ 30 s); a real MTTR with
+automated remediation enabled was not measured.
+
+**Limitations:** 12 episodes on 2 hosts, all from one 3-hour session; CV metrics come from
+the same environment the model was trained on. memory_leak had 2 scheduled runs instead
+of 3; the third run is the live test below.
+
+### Live end-to-end test with the AWS model (3rd memory_leak run)
+
+`scripts/e2e.py --env aws --scenario memory_leak --target target-2 --ramp-minutes 15`, run on
+2026-11-27 with model v1 (trained the night before; this episode was **not** in its training
+data), DRY_RUN, notifications on. Report: `data/aws/e2e/e2e_memory_leak_target-2_1795791136.json`.
+
+| Event | Time (UTC, 2026-11-27) |
+|---|---|
+| chaos started | 14:52:17 |
+| **FailurePredicted** (classifier, memory_leak, confidence 90.65 %) firing | **14:56:16** |
+| remediation decided `restart_container` (dry-run: `docker restart -t 10 pmims-app` via SSM) | 14:56:38 |
+| ResourceExhaustionPredicted (memory forecast < 60 min) firing | 14:57:16 |
+| failure (memory ≥ 95 %) | 15:06:36 |
+| recovered | 15:07:09 |
+| reactive alert | none (fault removed before the 1-min `for:`) |
+
+**Lead time 10.3 min, MTTD 4.0 min, max risk 0.94 – PASS** (predictive alert before failure,
+remediation logged, host recovered).
+
+![AWS live test, memory leak](img/e2e_aws_memory_leak.png)
+
+*The classifier's risk was 0.27–0.37 on the healthy host, crossed 0.5 two minutes after the
+fault started and fired at 14:56. After recovery the risk stayed at ≈ 0.62 and the
+predictive alert was still firing at the end of the exported window (15:12) – the same
+"after-effect" as locally (§1): the 15-min feature windows still contain the leak.*
+
+### AWS environment removed
+All results above were downloaded first (`data/aws/`, incl. the MLflow database, model files
+and container logs in `data/aws/backup/`); then `make destroy` removed all 44 resources
+(2026-11-27 ≈ 15:15 UTC).

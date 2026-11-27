@@ -27,6 +27,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pre-commit==4.7.0
+      - uses: hashicorp/setup-terraform@v3 # the terraform_fmt hook needs the binary
+        with:
+          terraform_version: 1.14.8
+          terraform_wrapper: false
       - name: All pre-commit hooks (ruff, hadolint, terraform fmt, gitleaks on files, ...)
         run: pre-commit run --all-files --show-diff-on-failure
       - name: gitleaks on the full git history
@@ -76,7 +80,8 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
       - name: Trivy image scan (fail on fixable CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@0.33.1
+        # pinned to the commit of v0.36.0 (tags of this action were re-pointed in a 2026 supply-chain attack)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pmims/${{ matrix.service }}:ci
           severity: CRITICAL,HIGH
