@@ -196,6 +196,9 @@ OPERATOR_CIDR = $$(v=$$(grep -E '^MY_IP_CIDR=.+' .env 2>/dev/null | cut -d= -f2)
 	[ -n "$$v" ] && echo "$$v" || echo "$$(curl -s -4 --max-time 10 https://checkip.amazonaws.com)/32")
 # GitHub repo allowed to deploy via OIDC (owner/name from the gh CLI; empty = no CD role).
 GITHUB_REPO = $$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)
+# Its OIDC subject prefix (new repos: immutable "repo:<owner>@<id>/<name>@<id>").
+GITHUB_OIDC_SUB = $$(gh api "repos/$(GITHUB_REPO)/actions/oidc/customization/sub" \
+	--jq .sub_claim_prefix 2>/dev/null || true)
 TF_INIT_ENV = terraform -chdir=$(TF_ENV) init -input=false -reconfigure -backend-config="bucket=$(TF_STATE_BUCKET)"
 
 tf-bootstrap: ## Create the remote-state S3 bucket + DynamoDB lock table
@@ -209,7 +212,7 @@ plan: ## terraform plan for envs/dev (writes tfplan)
 	$(call need,$(TF_ENV)/main.tf,5)
 	$(TF_INIT_ENV)
 	terraform -chdir=$(TF_ENV) plan -input=false -var "operator_cidr=$(OPERATOR_CIDR)" \
-		-var "github_repository=$(GITHUB_REPO)" -out=tfplan
+		-var "github_repository=$(GITHUB_REPO)" -var "github_oidc_subject_prefix=$(GITHUB_OIDC_SUB)" -out=tfplan
 
 apply: ## Apply the saved plan (asks for confirmation)
 	$(call need,$(TF_ENV)/tfplan,5)
@@ -237,7 +240,7 @@ destroy: ## Tear down ALL dev AWS resources (asks for confirmation)
 	$(call confirm,destroy,This DELETES every PMIMS resource in envs/dev.)
 	$(TF_INIT_ENV)
 	terraform -chdir=$(TF_ENV) destroy -auto-approve -var "operator_cidr=$(OPERATOR_CIDR)" \
-		-var "github_repository=$(GITHUB_REPO)"
+		-var "github_repository=$(GITHUB_REPO)" -var "github_oidc_subject_prefix=$(GITHUB_OIDC_SUB)"
 	-@$(MAKE) --no-print-directory cd-disable
 	@echo "Done. Remote state (bootstrap) is kept; remove it with 'make destroy-bootstrap'."
 

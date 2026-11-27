@@ -29,14 +29,25 @@ jobs:
             --filters Name=tag:Project,Values=pmims Name=tag:Role,Values=monitoring Name=instance-state-name,Values=running \
             --query 'Reservations[0].Instances[0].InstanceId' --output text)
           # shellcheck disable=SC2016 # SCRIPT runs on the server: $PWD must expand THERE
-          SCRIPT='cd /opt/pmims/current && mkdir -p data/raw data/logs &&
-            python3 chaos/export_dataset.py --labels data/labels/aws_events.jsonl --env aws --prometheus http://localhost:9090 &&
+          # Export is best effort (Prometheus may no longer hold old episodes; the exporter never
+          # overwrites a larger dataset); training then uses every stored metrics_*.csv.
+          SCRIPT='set -o pipefail; cd /opt/pmims/current && mkdir -p data/raw data/logs &&
+            { python3 chaos/export_dataset.py --labels data/labels/aws_events.jsonl --env aws --prometheus http://localhost:9090
+              || echo "export: nothing new, training on the stored dataset"; } &&
             docker compose --env-file .env run --rm -v "$PWD/data:/data" ml-service python train.py
               --raw-dir /data/raw --labels /data/labels/aws_events.jsonl
               --exclude-labels /data/labels/e2e_events.jsonl --models-dir /data/models 2>&1 | tail -40'
           CID=$(aws ssm send-command --document-name AWS-RunShellScript --instance-ids "$MON" \
             --parameters "$(jq -n --arg c "$SCRIPT" '{commands: [$c], executionTimeout: ["3600"]}')" \
             --comment "pmims weekly retrain" --query Command.CommandId --output text)
-          aws ssm wait command-executed --command-id "$CID" --instance-id "$MON" || true
+          # Poll until the command really finished (the built-in waiter gives up after 100 s).
+          for _ in $(seq 1 120); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$MON" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Success | Failed | Cancelled | TimedOut) break ;; esac
+            sleep 30
+          done
           aws ssm get-command-invocation --command-id "$CID" --instance-id "$MON" \
-            --query '[Status,StandardOutputContent]' --output text
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          echo "status: $STATUS"
+          [ "$STATUS" = "Success" ]

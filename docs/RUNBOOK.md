@@ -44,6 +44,8 @@ blocks commits that contain secrets.
   do), run `make plan && make apply` – it picks up the new IP – or set `MY_IP_CIDR` in `.env`.
 * **Where things are on a host:** release `/opt/pmims/current` (symlink), bootstrap log
   `/var/log/pmims-bootstrap.log`, data disk `/data`, chaos units `systemctl status pmims-chaos-*`.
+  On the monitoring server, labels / datasets / reports live in `/opt/pmims/data` and every
+  release's `data/` links there (survives deploys); MLflow in the Docker volume `pmims_mlflow-data`.
 * **Deploy model:** images are tagged by git SHA (immutable ECR tags); a dirty working tree gets
   `<sha>-dirty-<timestamp>`. Every deploy uploads a release bundle to
   `s3://pmims-artifacts-<account>-ap-south-1/deploy/<tag>/`.

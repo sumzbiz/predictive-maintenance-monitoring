@@ -36,7 +36,19 @@ GRAFANA_ADMIN_USER=admin
 GRAFANA_ADMIN_PASSWORD=$(param /pmims/grafana_admin_password)
 EOF
 umask 022
-mkdir -p models data # models/: optional manual fallback for the ml-service (normally MLflow)
+# data/ (labels, datasets, reports) and models/ (optional manual fallback for the ml-service,
+# normally MLflow) must survive deploys: every release links to the same persistent folders,
+# otherwise the weekly retrain would find an empty data/ after each CD deploy.
+for d in data models; do
+  mkdir -p "/opt/pmims/$d"
+  if [ -d "$d" ] && [ ! -L "$d" ]; then # a real folder from an older release layout: keep it
+    cp -an "$d/." "/opt/pmims/$d/" && mv "$d" "$d.pre-persistent-$(date +%s)"
+  fi
+  ln -sfn "/opt/pmims/$d" "$d"
+done
+if [ -d /opt/pmims/current/data ] && [ ! -L /opt/pmims/current/data ]; then
+  cp -an /opt/pmims/current/data/. /opt/pmims/data/ # migrate the previous release's data once
+fi
 
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
 docker compose --env-file .env pull --quiet
