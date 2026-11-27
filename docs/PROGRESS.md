@@ -10,7 +10,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
 | 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead; Slack delivery verified) |
 | 5 – AWS | ✅ deployed + smoke test PASS; e2e PASS (9.7 min forecast-only; 10.3 min with AWS model); destroyed 2026-11-27 |
-| 6 – CI/CD | ✅ private repo; CI green (7/7 jobs, run 46023945241); CD/retrain gated off while AWS is down |
+| 6 – CI/CD | ✅ private repo; CI green (7/7 jobs); CD (push → CI → deploy → smoke) and weekly retrain proven green on AWS, then destroyed |
 | 7 – Evaluation | ✅ 12/12 AWS failures predicted (median lead 12.2 min, F1 0.96); 0 alerts in 15.5 h idle |
 | 8 – Documentation | ✅ README (setup in < 10 commands, CI/CD), ARCHITECTURE (+ CI/CD), RESULTS, VIVA_NOTES, RUNBOOK, DEMO |
 
@@ -264,9 +264,33 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
      1.5.2-6+deb12u3) in all images, because the `python:3.12-slim-bookworm` base had not been
      rebuilt yet; Python packages had 0 findings. Fix: `apt-get upgrade` layer in each
      Dockerfile. CI run 46023945241: **all 7 jobs green**.
-- CD stays off (`AWS_DEPLOY` unset): the AWS environment was destroyed after Phase 7, so the
-  OIDC role (created with the env) does not exist now. To enable: set `github_repository`,
-  `make deploy`, then the repo variables `AWS_DEPLOY=true` and `AWS_DEPLOY_ROLE_ARN`.
+- **CD + retrain proven on a temporary environment** (owner-approved redeploy, 2026-11-27
+  16:00–16:35 UTC, then `make destroy` again – 47 resources, verified nothing left):
+  `make plan && make apply` (now incl. the OIDC role), AWS MLflow registry restored from the
+  Phase 7 backup (model v1 @ production), `make cd-enable`.
+  * cd run 46030374609 **failed**: `Not authorized to perform sts:AssumeRoleWithWebIdentity`.
+    Root cause: this (new) repository uses GitHub's **immutable OIDC subject**
+    `repo:<owner>@<owner-id>/<name>@<repo-id>:…`, the trust policy expected
+    `repo:<owner>/<name>:…`. Fix: the module takes the subject prefix (read with
+    `gh api …/actions/oidc/customization/sub` by the Makefile), ids pinned – no wildcard, so a
+    deleted and re-created repo with the same name cannot deploy.
+  * cd run 46031045005 (manual): OIDC → build + push 3 images to ECR → deploy via SSM →
+    smoke test **ALL CHECKS PASSED** (incl. every ML panel).
+  * push of 079ce0e → ci 46032275510 green → cd 46032501163 **started automatically** and
+    passed: the full push → CI → CD chain works.
+  * Found + fixed on the way: every release had its own empty `data/`, so the weekly retrain
+    would have had no labels after any deploy → `/opt/pmims/data` persistent, releases link
+    to it (migration verified). The exporter could overwrite a dataset with an empty or
+    smaller re-export → never does now (+ test).
+  * retrain run 46033240877 **failed** – first real run of that workflow: newlines inside the
+    single-quoted remote script split commands (`syntax error near ||`). It failed visibly
+    only because the job now polls the SSM command and fails unless it succeeded (before:
+    `aws ssm wait … || true` → would have been green). Fixed (script checked with `bash -n`).
+  * retrain run 46034470816 **green**: export found nothing new (fresh Prometheus) → trained on
+    the stored AWS dataset → F1 0.958, 12/12, median lead 12.2 min (= the Phase 7 numbers,
+    reproducible) → **promotion gate kept v2 as candidate (0.958 ≤ production 0.958)**.
+- After the destroy: `AWS_DEPLOY=false` (set by `make destroy`), so CD/retrain skip until the
+  next `make apply && make deploy && make cd-enable`.
 
 ## Phase 7 – AWS evaluation (2026-11-27)
 ### Done
