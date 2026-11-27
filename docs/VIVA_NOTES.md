@@ -69,6 +69,17 @@ Only in `.env` (gitignored) or SSM Parameter Store (SecureString). Alertmanager 
 policy – we refused to use the account's root keys. A webhook pasted into the tracked
 `.env.example` by mistake was moved out before any commit.
 
+**Q: How does GitHub deploy to AWS without AWS keys?**
+OIDC: each workflow run gets a short-lived token signed by GitHub; AWS trusts it only if its
+subject is exactly this repository's `main` branch or `dev` environment, and then hands out
+1-hour credentials for a role that can only push our ECR images, read our state bucket and run
+SSM commands on our tagged hosts. Our first CD run was refused – the repository uses GitHub's
+newer *immutable* subject, which contains the numeric owner and repo ids. We pinned those ids
+instead of using a wildcard, so even a deleted and re-created repo with the same name cannot
+deploy. CI also blocks images with fixable HIGH/CRITICAL CVEs (Trivy caught one in the Debian
+base image) and the Trivy action is pinned to a commit SHA, because its tags were hijacked in
+a 2026 supply-chain attack.
+
 **Q: What does it cost?**
 ≈ $0.066/hour for the dev environment (≈ $48/month if never stopped); no NAT gateway (would be
 $33/month alone). `make destroy` after each session.
