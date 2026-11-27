@@ -26,7 +26,7 @@ curl -s localhost:8010/health             # models_loaded: true (production mode
 | 2:30 | Remediation log panel / `/actions` | "The remediation service chose `clean_old_logs` from a fixed allowlist. It is in DRY_RUN, so it only logged the exact command. Cooldown prevents repeats." |
 | 3:30 | Disk reaches 95 % → **DiskFull** (reactive) fires; overview dashboard | "Only now does the classic alert fire – *after* the failure. Our prediction came minutes earlier: that is the lead time we measured, 13 min median over 8 local episodes." |
 | 4:15 | The chaos run stops itself; disk drops; alerts resolve (Slack "resolved") | "The fault is removed, the host recovers, everything is labelled and annotated in Grafana for retraining." |
-| 4:40 | Show `docs/RESULTS.md` table | "8 of 8 failures predicted vs 0 of 8 for thresholds; 0.81 false alarms per hour; honest limitations in the viva notes." |
+| 4:40 | Show `docs/RESULTS.md` table | "8 of 8 failures predicted vs 0 of 8 for thresholds locally; on real EC2 hosts 12 of 12, median 12 min ahead, and no false alert in 15.5 healthy hours. Honest limitations in the viva notes." |
 
 ## If something goes wrong
 
@@ -35,7 +35,9 @@ curl -s localhost:8010/health             # models_loaded: true (production mode
   `docker compose --env-file .env -f docker-compose.local.yml up -d --force-recreate prometheus loki promtail alertmanager remediation-service`.
 * **Slack silent** → venue network / DNS; show the Alertmanager UI <http://localhost:9093> and the
   remediation log instead – the decision path is identical.
-* **Fallback**: the recorded end-to-end report in `data/e2e/` and the notebook
+* **Fallback**: the exported incident panels `docs/img/e2e_local_disk_fill.png`,
+  `docs/img/e2e_aws_disk_fill.png`, `docs/img/e2e_aws_memory_leak.png` (real runs), the recorded
+  end-to-end reports in `data/e2e/` / `data/aws/e2e/` and the notebook
   `notebooks/02_model_evaluation.ipynb` (lead-time chart).
 
 ## Optional: show it live (not dry-run)
