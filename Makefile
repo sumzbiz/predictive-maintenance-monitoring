@@ -188,12 +188,14 @@ local-scale-in: ## Remove app replicas started by the scale_out_app remediation
 # ---------------------------------------------------------------------
 # AWS (Phase 5) - apply/destroy always ask for typed confirmation
 # ---------------------------------------------------------------------
-.PHONY: tf-bootstrap plan apply deploy smoke aws-results destroy destroy-bootstrap
+.PHONY: tf-bootstrap plan apply deploy smoke aws-results destroy destroy-bootstrap cd-enable cd-disable
 # State bucket name contains the account id (bucket names are global).
 TF_STATE_BUCKET = pmims-tfstate-$$(aws sts get-caller-identity --query Account --output text)-$(AWS_REGION)
 # Grafana is opened only to this /32: MY_IP_CIDR from .env, else the IPv4 AWS sees right now.
 OPERATOR_CIDR = $$(v=$$(grep -E '^MY_IP_CIDR=.+' .env 2>/dev/null | cut -d= -f2); \
 	[ -n "$$v" ] && echo "$$v" || echo "$$(curl -s -4 --max-time 10 https://checkip.amazonaws.com)/32")
+# GitHub repo allowed to deploy via OIDC (owner/name from the gh CLI; empty = no CD role).
+GITHUB_REPO = $$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)
 TF_INIT_ENV = terraform -chdir=$(TF_ENV) init -input=false -reconfigure -backend-config="bucket=$(TF_STATE_BUCKET)"
 
 tf-bootstrap: ## Create the remote-state S3 bucket + DynamoDB lock table
@@ -206,7 +208,8 @@ tf-bootstrap: ## Create the remote-state S3 bucket + DynamoDB lock table
 plan: ## terraform plan for envs/dev (writes tfplan)
 	$(call need,$(TF_ENV)/main.tf,5)
 	$(TF_INIT_ENV)
-	terraform -chdir=$(TF_ENV) plan -input=false -var "operator_cidr=$(OPERATOR_CIDR)" -out=tfplan
+	terraform -chdir=$(TF_ENV) plan -input=false -var "operator_cidr=$(OPERATOR_CIDR)" \
+		-var "github_repository=$(GITHUB_REPO)" -out=tfplan
 
 apply: ## Apply the saved plan (asks for confirmation)
 	$(call need,$(TF_ENV)/tfplan,5)
@@ -233,8 +236,19 @@ destroy: ## Tear down ALL dev AWS resources (asks for confirmation)
 	$(call need,$(TF_ENV)/main.tf,5)
 	$(call confirm,destroy,This DELETES every PMIMS resource in envs/dev.)
 	$(TF_INIT_ENV)
-	terraform -chdir=$(TF_ENV) destroy -auto-approve -var "operator_cidr=$(OPERATOR_CIDR)"
+	terraform -chdir=$(TF_ENV) destroy -auto-approve -var "operator_cidr=$(OPERATOR_CIDR)" \
+		-var "github_repository=$(GITHUB_REPO)"
+	-@$(MAKE) --no-print-directory cd-disable
 	@echo "Done. Remote state (bootstrap) is kept; remove it with 'make destroy-bootstrap'."
+
+cd-enable: ## Turn on GitHub CD + weekly retrain (after apply + deploy): sets the repo variables
+	@arn=$$(terraform -chdir=$(TF_ENV) output -raw github_actions_role_arn) && [ -n "$$arn" ] || \
+		{ echo "No CD role - run 'make plan && make apply' with gh logged in first."; exit 1; }; \
+	gh variable set AWS_DEPLOY_ROLE_ARN --body "$$arn" && gh variable set AWS_DEPLOY --body true && \
+	echo "CD enabled: every green CI run on main now deploys to AWS."
+
+cd-disable: ## Turn off GitHub CD + weekly retrain (done automatically by make destroy)
+	@gh variable set AWS_DEPLOY --body false && echo "CD disabled (AWS_DEPLOY=false)."
 
 destroy-bootstrap: ## Delete the remote-state bucket + lock table (after destroy)
 	$(call need,$(TF_BOOTSTRAP)/main.tf,5)

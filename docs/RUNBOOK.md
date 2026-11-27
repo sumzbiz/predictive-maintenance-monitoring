@@ -17,6 +17,8 @@ problem listed here actually happened during the project (details in PROGRESS.md
 | All checks CI runs | `make check` |
 | AWS: create / update | `make plan` → review → `make apply` → `make deploy` → `make smoke` |
 | AWS: remove everything | `make destroy` (then optionally `make destroy-bootstrap`) |
+| GitHub CD on / off | `make cd-enable` (after `make plan && make apply && make deploy`, gh logged in) / `make cd-disable` |
+| CI status | `gh run list` · details of a failure: `gh run view <id> --log-failed` |
 
 ## 2. Secrets – where they live (never in git)
 
@@ -61,6 +63,10 @@ blocks commits that contain secrets.
 | AWS: `terraform apply` 400 on a security-group rule | AWS rejects some characters (e.g. `'`) in rule descriptions | keep descriptions ASCII letters/digits/punctuation without quotes |
 | ML risk is high on every healthy AWS host | the classifier was trained on the local simulation (different baselines) | use an AWS-trained model (`deploy/aws-datagen.sh`) – never ship a model to an environment it was not trained on |
 | `ruff` fails on `notebooks/*.ipynb` | generated notebook code | they are excluded (`force-exclude`); regenerate with `make notebooks` |
+| CI: Trivy job fails with HIGH findings in `debian` packages | a CVE was fixed in Debian after the python base image was built | the Dockerfiles run `apt-get upgrade`; just re-run CI (if a fix is not released yet, it is ignored: `ignore-unfixed`) |
+| CI: "Unable to resolve action … unable to find version" | wrong action ref | pin actions to an existing tag or, for security-critical ones (Trivy), a full commit SHA |
+| CD job is skipped | `AWS_DEPLOY` is not `true` (AWS is down) | intended; `make cd-enable` while the environment is up |
+| `gh` says the token is invalid | expired login | `gh auth login -h github.com` (device code; GitHub may ask for an e-mailed confirmation code) |
 
 ## 5. Remediation in LIVE mode (careful)
 

@@ -46,6 +46,17 @@ make deploy && make smoke         # images -> ECR, stack via SSM, health check
 make destroy                      # ⚠️ ALWAYS after a demo – billing runs while it is up
 ```
 
+## CI/CD (GitHub Actions)
+
+| Workflow | When | What |
+|---|---|---|
+| `ci.yml` | every push / PR | pre-commit (ruff, hadolint, terraform fmt, gitleaks + full-history scan), pytest + coverage, promtool/amtool + alert-rule unit tests, docker build + Trivy (fails on fixable CRITICAL/HIGH), terraform validate + Checkov |
+| `cd.yml` | after green CI on `main` | OIDC → IAM role (no AWS keys in GitHub) → images to ECR → deploy via SSM → smoke test |
+| `retrain.yml` | Mondays 08:00 IST | retrain on the server, promote only if better than production (MLflow) |
+
+CD and retrain run only while AWS is up: `make cd-enable` after `make deploy`; `make destroy`
+switches them off again (`AWS_DEPLOY=false`).
+
 ## Documentation
 
 | Document | Content |

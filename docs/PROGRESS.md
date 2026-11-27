@@ -12,7 +12,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 5 – AWS | ✅ deployed + smoke test PASS; e2e PASS (9.7 min forecast-only; 10.3 min with AWS model); destroyed 2026-11-27 |
 | 6 – CI/CD | ✅ private repo; CI green (7/7 jobs, run 46023945241); CD/retrain gated off while AWS is down |
 | 7 – Evaluation | ✅ 12/12 AWS failures predicted (median lead 12.2 min, F1 0.96); 0 alerts in 15.5 h idle |
-| 8 – Documentation | 🔄 README, ARCHITECTURE, RESULTS, VIVA_NOTES, RUNBOOK, DEMO drafted |
+| 8 – Documentation | ✅ README (setup in < 10 commands, CI/CD), ARCHITECTURE (+ CI/CD), RESULTS, VIVA_NOTES, RUNBOOK, DEMO |
 
 ---
 
