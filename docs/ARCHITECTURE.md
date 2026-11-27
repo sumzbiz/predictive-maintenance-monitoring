@@ -120,3 +120,24 @@ pipeline is shared, the model is not.
 * Secrets: gitleaks on every commit and push; `*_file` secrets in Alertmanager; nothing printed.
 * Checkov on Terraform (186 passed, 17 skips each with a written reason), hadolint on
   Dockerfiles, promtool/amtool on the monitoring configuration.
+* Supply chain: Trivy blocks images with fixable CRITICAL/HIGH CVEs (it caught linux-pam
+  CVE-2025-6020 in the base image on the first GitHub run); the Trivy action is pinned to a
+  commit SHA, not a tag.
+
+## 7. CI/CD
+
+```mermaid
+flowchart LR
+  push[push / PR] --> ci[ci.yml: lint · gitleaks · pytest · promtool · build+Trivy · Checkov]
+  ci -- green on main + AWS_DEPLOY=true --> cd[cd.yml]
+  cd -- OIDC token --> role[IAM role pmims-github-actions<br/>only this repo, main / env dev]
+  role --> ecr[ECR: images tagged by git SHA]
+  role --> ssm[SSM Run Command: deploy on the hosts]
+  ssm --> smoke[smoke test]
+  cron[Mondays 02:30 UTC] --> rt[retrain.yml: train on the server → promote only if better]
+```
+
+GitHub never holds AWS keys: the workflow exchanges its OIDC token for short-lived credentials
+of a role whose trust policy accepts only this repository's `main` branch / `dev` environment
+(`infra/modules/github_oidc`). The role exists only while the environment is up; `make cd-enable`
+and `make cd-disable` flip the repository variable `AWS_DEPLOY` that gates CD and retraining.
