@@ -9,9 +9,9 @@ Updated at the end of every phase: **done / next / blockers**.
 | 2 – Chaos + data | ✅ done (8 failure episodes, 2 per type, ~3.4 h per host) |
 | 3 – ML | ✅ done (model v2 in production: F1 0.95, 8/8 failures predicted, median lead 13.3 min) |
 | 4 – Alerting + remediation | ✅ done locally (end-to-end PASS, 12.3 min lead; Slack delivery verified) |
-| 5 – AWS | ✅ deployed + smoke test PASS; e2e PASS (forecast-only, 9.7 min lead) |
-| 6 – CI/CD | 🔄 workflows + OIDC Terraform ready; blocked: `gh auth login` (owner) |
-| 7 – Evaluation | 🔄 AWS dataset run in progress on the monitoring server |
+| 5 – AWS | ✅ deployed + smoke test PASS; e2e PASS (9.7 min forecast-only; 10.3 min with AWS model); destroyed 2026-11-27 |
+| 6 – CI/CD | 🔄 private repo created + pushed; first CI run fixed (see Phase 6) |
+| 7 – Evaluation | ✅ 12/12 AWS failures predicted (median lead 12.2 min, F1 0.96); 0 alerts in 15.5 h idle |
 | 8 – Documentation | 🔄 README, ARCHITECTURE, RESULTS, VIVA_NOTES, RUNBOOK, DEMO drafted |
 
 ---
@@ -252,15 +252,42 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
   on the server). actionlint clean.
 - `infra/modules/github_oidc`: OIDC provider + CD role limited to this repo's main branch /
   `dev` environment; created when `github_repository` is set (no infra change until then).
-- **Blocked:** creating the private repo and pushing needs `gh auth login` by the owner.
+- 2026-11-27: owner logged in `gh` (device flow); private repo
+  `predictive-maintenance-monitoring` created, gitleaks full-history scan passed, `main` pushed.
+- First CI run: tests, promtool, terraform/Checkov green; 2 problems, both root-caused:
+  1. `aquasecurity/trivy-action@0.33.1` does not exist (its tags are `v`-prefixed). Pinned to
+     the **commit SHA** of v0.36.0 instead of a tag – this action's tags were re-pointed to
+     malicious commits in a 2026 supply-chain attack, so a tag is not a safe pin.
+  2. pre-commit's `terraform_fmt` hook exited 127 – the lint job had no Terraform binary
+     (only the terraform job installed it). Added `hashicorp/setup-terraform` to the lint job.
+- CD stays off (`AWS_DEPLOY` unset): the AWS environment was destroyed after Phase 7, so the
+  OIDC role (created with the env) does not exist now. To enable: set `github_repository`,
+  `make deploy`, then the repo variables `AWS_DEPLOY=true` and `AWS_DEPLOY_ROLE_ARN`.
 
-## Phase 7 – AWS evaluation (running)
-- `deploy/aws-datagen.sh` started 2026-11-26 20:05 UTC on the monitoring server (systemd unit
-  `pmims-aws-datagen`, independent of any laptop session): 12 episodes (≥ 3 per scenario),
-  export, training + evaluation in the ml-service container (MLflow on the server, automatic
-  promotion), results to `s3://pmims-artifacts-…/datasets/aws/`. Notifications silenced for
-  the run (Alertmanager silence until 00:05 UTC).
+## Phase 7 – AWS evaluation (2026-11-27)
+### Done
+- `deploy/aws-datagen.sh` ran 2026-11-26 20:05 → 23:17 UTC on the monitoring server (systemd unit
+  `pmims-aws-datagen`, independent of the laptop): 12 episodes (4 disk_fill, 3 service_crash,
+  3 cpu_spike, 2 memory_leak), **12/12 reached failure**, 1 698 rows exported, AWS model trained
+  in the ml-service container and promoted (MLflow v1 @ production on the server); results in
+  S3 and `data/aws/` (`make aws-results`). Notifications were silenced for the run.
+- Out-of-fold results: F1 0.96, **12/12 failures alerted before they happened** (classic rules
+  0/12), median lead **12.2 min** (classic −0.8 min), MTTD 2.5 min vs 17.5 min, 0.50 false
+  alarms/h in CV. Holt TTE median error 0.32 min. Full tables: RESULTS.md §4.
+- **Live out-of-sample false-alarm check:** the promoted model served both healthy hosts for
+  15.5 h → 0 predictive alerts fired, 0 remediation actions (3 single-evaluation `pending`
+  blips stopped by `for: 2m`).
+- memory_leak got only 2 scheduled runs (schedule balancing), so a 3rd run was done as a
+  **live** end-to-end test with the new model (RESULTS.md §4, "Live end-to-end").
 
-### Blockers / owner actions
-- `gh auth login` in WSL (Phase 6).
-- **`make destroy` when done** – the AWS environment bills ≈ $0.066/h while it is up.
+### Limitations recorded
+- MTTR with automated remediation not measured (remediation stays DRY-RUN by design); measured
+  instead: recovery after the cause is removed (≤ 30 s, 15 s poll).
+- Small sample: 12 episodes, 2 hosts, one session.
+
+- Live e2e with the AWS model (memory_leak, target-2): predictive alert 10.3 min before the
+  failure, remediation `restart_container` logged (dry-run), recovered – PASS.
+- Results + MLflow DB + models + container logs downloaded to `data/aws/`; then, on the
+  owner's instruction, `make destroy` (44 resources destroyed; verified 0 instances, volumes,
+  EIPs). Kept: remote-state bucket + lock table (`make destroy-bootstrap`), two free Standard
+  SSM parameters `/pmims/*` (created by `scripts/deploy.sh`, reused on the next deploy).

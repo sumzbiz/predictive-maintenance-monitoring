@@ -27,7 +27,9 @@ Short answers you can give in the viva, each backed by something in the reposito
 A lower threshold fires on *level*; our models use *trend and shape* (5/15-min slopes, rolling
 std, error/latency drift) and the forecast computes *when* the level will be crossed. On the
 local data the classifier warned a median 13.3 min before failures that the classic rules only
-detected 0.6 min after they happened, at 0.81 false alarms per hour.
+detected 0.6 min after they happened, at 0.81 false alarms per hour. On AWS (12 real EC2
+episodes) the AWS-trained model warned before 12/12 failures, median 12.2 min ahead, while the
+classic rules fired after the failure (or, for the memory leak, never).
 
 **Q: How did you get labels?**
 From our own chaos experiments: `chaos/run.py` records the fault start, the exact failure moment
@@ -50,7 +52,8 @@ F1 0.5; (4) we measure false alarms per hour of normal operation, not only accur
 Distribution shift: the same `pmims:memory_utilisation:ratio` idles at ~55 % on a 1 GB EC2 host
 but ~15 % in a 256 MB container. The local model gave 0.75 risk on healthy EC2 hosts, so we
 disabled it there and train an AWS model from AWS episodes (`deploy/aws-datagen.sh`). The
-pipeline transfers; a model must be trained where it runs. (The forecast transfers, because it
+pipeline transfers; a model must be trained where it runs. The AWS model reached F1 0.96
+(12/12 failures predicted) and raised 0 alerts in 15.5 h of healthy operation. (The forecast transfers, because it
 only extrapolates the host's own trend: 9.7 min lead on AWS.)
 
 **Q: What stops the remediation from doing damage?**

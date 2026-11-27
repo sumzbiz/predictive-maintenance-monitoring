@@ -15,7 +15,10 @@ metrics (Prometheus) ─► ML service (features → IsolationForest · Holt for
 
 **Result (local simulation, 8 failure episodes, grouped cross-validation):** the model warned
 before **8 / 8** failures with a median **13.3 min** lead time; the classic threshold alerts
-fired **after** every failure (median −0.6 min). Details: [docs/RESULTS.md](docs/RESULTS.md).
+fired **after** every failure (median −0.6 min).
+**On AWS (2 × EC2, 12 failure episodes, model retrained on AWS data):** **12 / 12** failures
+warned before they happened, median **12.2 min** lead (classic: −0.8 min), F1 0.96; on 15.5 h of
+healthy operation afterwards, 0 predictive alerts fired. Details: [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Quick start – local (≈ 10 minutes, needs Docker + make, Linux/macOS/WSL)
 
