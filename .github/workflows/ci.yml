@@ -72,11 +72,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
+      - name: Daily security-refresh key (rebuilds the apt-get upgrade layer once a day)
+        id: refresh
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: services/${{ matrix.service }}
           load: true
           tags: pmims/${{ matrix.service }}:ci
+          build-args: SECURITY_REFRESH=${{ steps.refresh.outputs.day }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
       - name: Trivy image scan (fail on fixable CRITICAL/HIGH)

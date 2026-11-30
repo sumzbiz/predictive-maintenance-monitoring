@@ -38,7 +38,8 @@ for svc in sample-app ml-service remediation-service; do
     echo "image $svc:$TAG already in ECR"
     continue
   fi
-  docker build --quiet -t "$image" "services/$svc" >/dev/null # sample-app: default target = production image
+  # SECURITY_REFRESH: rebuild the Debian security-upgrade layer at least once a day (Dockerfiles)
+  docker build --quiet --build-arg "SECURITY_REFRESH=$(date -u +%F)" -t "$image" "services/$svc" >/dev/null
   docker push --quiet "$image" >/dev/null
   echo "pushed $svc:$TAG"
 done
