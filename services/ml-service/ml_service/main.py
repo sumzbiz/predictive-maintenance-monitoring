@@ -7,7 +7,9 @@ Every CYCLE_SECONDS (30 s, = the Prometheus rule evaluation interval):
        anomaly score         IsolationForest per host               -> pmims_anomaly_score
        failure probability   RandomForest, per failure type         -> pmims_failure_probability
        time to exhaustion    Holt trend forecast, disk & memory -> pmims_time_to_exhaustion_hours
-  4. publish them as gauges on /metrics, which Prometheus scrapes and alerts on.
+  4. drift guard: compare each host's live data with the model's training data
+     (ml_service.drift)                                                  -> pmims_ml_drift
+  5. publish them as gauges on /metrics, which Prometheus scrapes and alerts on.
 
 The model bundle is loaded from the MLflow model registry (alias `production`); a newly promoted
 version is picked up automatically. If MLflow is unreachable, a local file (MODEL_PATH) is used.
@@ -29,7 +31,7 @@ import pandas as pd
 from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
 
-from ml_service import forecast
+from ml_service import drift, forecast
 from ml_service.features import HISTORY_S, PROM_SERIES, STEP_S, build_features
 from ml_service.labels import FAILURE_TYPES
 from ml_service.models import ModelBundle
@@ -70,6 +72,12 @@ CYCLE_DURATION = Gauge("pmims_ml_cycle_duration_seconds", "Duration of the last 
 CYCLE_ERRORS = Counter("pmims_ml_cycle_errors_total", "Prediction cycles that failed")
 MODEL_INFO = Gauge("pmims_ml_model_info", "Loaded model version (value 1)", ["version", "source"])
 HORIZON = Gauge("pmims_ml_prediction_horizon_seconds", "Horizon of pmims_failure_probability")
+DRIFT = Gauge(
+    "pmims_ml_drift",
+    "How far the live 35-min median is from the model's training data, in training spreads"
+    " (> 4 for 30 min = the model was not trained for this host's normal behaviour)",
+    ["host", "signal"],
+)
 
 
 class ModelStore:
@@ -181,6 +189,10 @@ def predict_hosts(history: pd.DataFrame, bundle: ModelBundle | None) -> dict[str
         results[host]["anomaly_score"] = float(anomaly[i])
         likely = max(FAILURE_TYPES, key=lambda t: probs.get(t, 0.0))
         results[host]["most_likely_failure"] = likely
+    for host, raw in history.groupby("host"):
+        found = drift.host_drift(raw, bundle.reference)
+        if found:
+            results[host]["drift"] = found
     return results
 
 
@@ -192,6 +204,8 @@ def publish(results: dict[str, dict]) -> None:
             for failure_type, p in r["failure_probability"].items():
                 FAILURE_PROBABILITY.labels(host=host, failure_type=failure_type).set(round(p, 4))
             ANOMALY_SCORE.labels(host=host).set(round(r["anomaly_score"], 4))
+        for signal, score in r.get("drift", {}).get("by_signal", {}).items():
+            DRIFT.labels(host=host, signal=signal).set(score)
 
 
 async def cycle(client: httpx.AsyncClient) -> None:

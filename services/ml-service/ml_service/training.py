@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import StratifiedGroupKFold
 
-from ml_service import evaluation
+from ml_service import drift, evaluation
 from ml_service.features import ANOMALY_COLUMNS, build_features, feature_columns
 from ml_service.labels import CLASSES, NONE, Episode, label_rows
 from ml_service.models import ModelBundle, train_anomaly_models, train_classifier
@@ -26,6 +26,7 @@ class TrainConfig:
     folds: int = 5
     seed: int = 42
     include_time_of_day: bool = False  # see features.py: needs days of data to be meaningful
+    score_after_recovery: bool = True  # see labels.py: learn that "just recovered" is normal
 
     def params(self) -> dict:
         return asdict(self)
@@ -48,7 +49,13 @@ def prepare(
 ) -> pd.DataFrame:
     """Feature rows joined with their labels (`excluded` experiment windows are dropped)."""
     feats = build_features(metrics)
-    labels = label_rows(feats, episodes, horizon_s=cfg.horizon_s, excluded=excluded)
+    labels = label_rows(
+        feats,
+        episodes,
+        horizon_s=cfg.horizon_s,
+        excluded=excluded,
+        score_after_recovery=cfg.score_after_recovery,
+    )
     return pd.concat([feats, labels], axis=1)
 
 
@@ -61,8 +68,10 @@ def _proba_all_classes(model, x: np.ndarray) -> np.ndarray:
     return out
 
 
-def cross_validate(frame: pd.DataFrame, cfg: TrainConfig) -> pd.DataFrame:
-    """Out-of-fold class probabilities for every usable row.
+def cross_validate_timeline(frame: pd.DataFrame, cfg: TrainConfig) -> pd.DataFrame:
+    """Out-of-fold class probabilities for every row of every test group - including rows
+    that are not used for training/scoring (during a failure, right after it). That is the
+    timeline the live service would produce, so the alert simulation can use all of it.
 
     Grouped: all rows of one episode (or one 20-min normal block) stay in the same fold, so
     the model is never tested on rows whose neighbours it was trained on.
@@ -74,14 +83,22 @@ def cross_validate(frame: pd.DataFrame, cfg: TrainConfig) -> pd.DataFrame:
     usable = frame[frame["usable"]]
     x, y, groups = usable[cols].to_numpy(), usable["label"].to_numpy(), usable["segment"]
     folds = min(cfg.folds, groups.nunique())
-    oof = np.zeros((len(usable), len(CLASSES)))
+    parts = []
     splitter = StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=cfg.seed)
     for train_idx, test_idx in splitter.split(x, y, groups):
         model = train_classifier(x[train_idx], y[train_idx], cfg.seed)
-        oof[test_idx] = _proba_all_classes(model, x[test_idx])
-    result = pd.DataFrame(oof, columns=CLASSES, index=usable.index)
+        test_rows = frame[frame["segment"].isin(set(groups.iloc[test_idx]))]
+        proba = _proba_all_classes(model, test_rows[cols].to_numpy())
+        parts.append(pd.DataFrame(proba, columns=CLASSES, index=test_rows.index))
+    result = pd.concat(parts).sort_index()
     result["any"] = 1.0 - result[NONE]
     return result
+
+
+def cross_validate(frame: pd.DataFrame, cfg: TrainConfig) -> pd.DataFrame:
+    """Out-of-fold class probabilities for every usable row (the scored rows)."""
+    timeline = cross_validate_timeline(frame, cfg)
+    return timeline[frame.loc[timeline.index, "usable"].to_numpy()]
 
 
 def evaluate(
@@ -93,9 +110,14 @@ def evaluate(
 ) -> tuple[dict[str, float], dict[str, pd.DataFrame]]:
     """All metrics (flat dict for MLflow) plus detail tables (saved as artifacts).
 
+    `oof`: out-of-fold predictions, from cross_validate_timeline (preferred: alerts are then
+    simulated on the full timeline, incl. after recoveries) or cross_validate (scored rows
+    only). Precision/recall/F1 always use the scored (usable) rows only.
     Alerts during `excluded` experiments are neither predictions nor false alarms.
     """
     every_experiment = episodes + list(excluded or [])
+    timeline = oof
+    oof = oof[frame.loc[oof.index, "usable"].to_numpy()]
     usable = frame.loc[oof.index]
     metrics = evaluation.binary_metrics(usable["label"], oof["any"], cfg.threshold)
 
@@ -104,10 +126,10 @@ def evaluate(
     predicted_type = oof.loc[positive, CLASSES[1:]].idxmax(axis=1)
     metrics["type_accuracy"] = float((predicted_type == usable.loc[positive, "label"]).mean())
 
-    # Alerts as Prometheus would raise them, on the out-of-fold predictions. Rows that were
-    # excluded from scoring (during a failure) count as "not above threshold".
+    # Alerts as Prometheus would raise them, on the out-of-fold predictions. Rows without a
+    # prediction (excluded test windows) count as "not above threshold".
     condition = pd.Series(False, index=frame.index)
-    condition.loc[oof.index] = oof["any"] >= cfg.threshold
+    condition.loc[timeline.index] = timeline["any"] >= cfg.threshold
     onsets = evaluation.alert_onsets(frame, condition, cfg.alert_for_s)
     leads = evaluation.episode_lead_times(onsets, episodes)
     metrics.update(evaluation.summarise_leads(leads, "ml_"))
@@ -115,6 +137,19 @@ def evaluate(
     metrics["ml_false_alarms"] = float(false_count)
     metrics["normal_hours"] = normal_hours
     metrics["ml_false_alarms_per_hour"] = false_count / normal_hours if normal_hours else 0.0
+    # After-effect: an alert that started before the failure and keeps firing after recovery
+    # is not a NEW false alarm, but the operator still sees a warning for a healthy host.
+    firing = evaluation.firing_mask(frame, condition, cfg.alert_for_s)
+    after = evaluation.firing_after_recovery(frame, firing, episodes, experiments=every_experiment)
+    if len(after):
+        minutes = after["alert_min_after_recovery"]
+        metrics["ml_alert_min_after_recovery_mean"] = float(minutes.mean())
+        metrics["ml_alert_min_after_recovery_max"] = float(minutes.max())
+        metrics["ml_episodes_alerting_after_recovery"] = float((minutes > 0).sum())
+    noise_min, healthy_h = evaluation.healthy_alert_minutes(frame, firing, every_experiment)
+    metrics["ml_alert_min_while_healthy"] = noise_min
+    metrics["healthy_hours"] = healthy_h
+    metrics["ml_alert_min_while_healthy_per_hour"] = noise_min / healthy_h if healthy_h else 0.0
 
     classic = evaluation.classic_onsets(frame)
     classic_leads = evaluation.episode_lead_times(classic, episodes)
@@ -151,6 +186,7 @@ def fit_bundle(frame: pd.DataFrame, cfg: TrainConfig, version: str = "dev") -> M
         horizon_s=cfg.horizon_s,
         threshold=cfg.threshold,
         version=version,
+        reference=drift.reference_stats(normal),
     )
 
 

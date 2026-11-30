@@ -10,8 +10,10 @@ For each row (host, t) and each chaos episode on that host:
   Rows before the fault started are NOT labelled positive even if a failure followed within the
   horizon: the fault did not exist yet, so nothing could be seen. Labelling them positive would
   only teach the model noise.
-* in-failure: from the failure until recovery (+ grace). Excluded from training and scoring:
-  detecting a failure that is already happening is the job of the classic reactive alerts.
+* in-failure: from the failure until recovery (+ grace, unless `score_after_recovery`).
+  Excluded from training and scoring: detecting a failure that is already happening is the
+  job of the classic reactive alerts.
+* after recovery (`score_after_recovery`): "none" - the host is healthy again.
 * episodes that never reached a failure: excluded (ambiguous).
 * everything else: "none" (normal operation).
 
@@ -31,6 +33,7 @@ NONE = "none"
 FAILURE_TYPES = ["disk_fill", "memory_leak", "cpu_spike", "service_crash"]
 CLASSES = [NONE, *FAILURE_TYPES]
 NORMAL_BLOCK_S = 1200
+AFTER_EPISODE_S = 900  # = the longest feature window: how long rows "remember" an episode
 
 
 @dataclass
@@ -72,12 +75,17 @@ def label_rows(
     horizon_s: float = 1800,
     grace_s: float = 300,
     excluded: list[Episode] | None = None,
+    score_after_recovery: bool = False,
 ) -> pd.DataFrame:
     """Frame aligned with `feats`: label, usable, segment, episode_id, time_to_failure_s.
 
     `excluded`: experiments that are NOT part of the dataset (smoke tests, end-to-end tests).
     Their whole window is dropped; otherwise their real faults would count as "normal" rows
     (and their alerts as false alarms).
+    `score_after_recovery`: rows after the recorded recovery are normal ("none") and used for
+    training and scoring, instead of being dropped for `grace_s`. Without them the model never
+    sees "just recovered" (its 15-min windows still contain the peak) and keeps alerting for
+    minutes after the host is healthy again. They stay in the episode's CV group (no leakage).
     """
     ts = feats["timestamp"].astype(float)
     out = pd.DataFrame(index=feats.index)
@@ -99,11 +107,17 @@ def label_rows(
         pre = on_host & (ts >= max(ep.failure - horizon_s, ep.start)) & (ts < ep.failure)
         out.loc[pre, "label"] = ep.scenario
         out.loc[pre, "time_to_failure_s"] = ep.failure - ts[pre]
-        during = on_host & (ts >= ep.failure) & (ts <= end)
+        failure_end = ep.recovered if (score_after_recovery and ep.recovered) else end
+        during = on_host & (ts >= ep.failure) & (ts < failure_end)
         out.loc[during, "usable"] = False
         # Fault present but failure still further away than the horizon: label stays "none".
+        # The group also covers the feature memory after the episode (15 min), so recovery
+        # rows are never in a different CV fold than the episode they remember.
         whole = on_host & (ts >= ep.start) & (ts <= end)
         out.loc[whole, ["episode_id", "segment"]] = ep.episode_id
+        if score_after_recovery:  # only the CV group grows; "episode_id" keeps its meaning
+            tail = on_host & (ts > end) & (ts <= ep.end + AFTER_EPISODE_S)
+            out.loc[tail, "segment"] = ep.episode_id
     for ep in excluded or []:
         mask = (feats["host"] == ep.host) & (ts >= ep.start) & (ts <= ep.end + grace_s)
         out.loc[mask, "usable"] = False

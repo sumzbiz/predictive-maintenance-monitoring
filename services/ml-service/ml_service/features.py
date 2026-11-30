@@ -64,6 +64,10 @@ def host_features(group: pd.DataFrame, step: int = STEP_S) -> pd.DataFrame:
             minutes = rows * step / 60
             # Slope of the smoothed signal: change of the rolling mean per minute.
             feats[f"{signal}_slope_{name}"] = (mean - mean.shift(rows)) / minutes
+        # Drop from the 15-min peak: after a recovery the 15-min windows still contain the
+        # peak (high mean/std/slope look like a build-up); this says "it already came down".
+        peak = x.rolling(WINDOWS["15m"], min_periods=1).max()
+        feats[f"{signal}_drop_15m"] = peak - x
     oom = g["oom_events"].astype(float).fillna(0)
     feats["oom_events_15m"] = oom.rolling(WINDOWS["15m"], min_periods=1).sum()
     app_up = g["app_up"].astype(float).fillna(0)  # no scrape result = not up
@@ -92,6 +96,7 @@ def feature_columns(include_time_of_day: bool = False) -> list[str]:
         cols.append(signal)
         for name in WINDOWS:
             cols += [f"{signal}_mean_{name}", f"{signal}_std_{name}", f"{signal}_slope_{name}"]
+        cols.append(f"{signal}_drop_15m")
     cols += ["oom_events_15m", "app_up", "app_up_mean_5m", "metrics_missing"]
     if include_time_of_day:
         cols += ["tod_sin", "tod_cos"]
@@ -102,5 +107,7 @@ def feature_columns(include_time_of_day: bool = False) -> list[str]:
 # "is this host behaving unusually right now?" is a different question from "is it heading
 # for a failure?", which the classifier answers.
 ANOMALY_COLUMNS = [
-    c for c in feature_columns() if not c.endswith(("slope_5m", "slope_15m")) and c != "app_up"
+    c
+    for c in feature_columns()
+    if not c.endswith(("slope_5m", "slope_15m", "drop_15m")) and c != "app_up"
 ]

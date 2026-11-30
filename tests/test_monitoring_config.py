@@ -101,6 +101,10 @@ def test_alertmanager_render_only_configured_channels_and_no_inline_secrets(tmp_
     assert [r["name"] for r in parsed["receivers"]] == ["remediation", "notify"]
     assert parsed["route"]["routes"][0]["receiver"] == "remediation"
     assert secrets == {}
+    # drift suppresses the classifier's alert on that host (not the forecast's)
+    drift_rule = next(r for r in parsed["inhibit_rules"] if "ModelDriftDetected" in str(r))
+    assert drift_rule["target_matchers"] == ['alertname="FailurePredicted"']
+    assert drift_rule["equal"] == ["host"]
 
     env = {"SLACK_WEBHOOK_URL": "https://hooks.example/SECRET", "TELEGRAM_BOT_TOKEN": "1:SECRET"}
     env["TELEGRAM_CHAT_ID"] = "42"
