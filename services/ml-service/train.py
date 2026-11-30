@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     counts = frame[frame["usable"]]["label"].value_counts().to_dict()
     print(f"rows: {len(frame)}, usable label counts: {counts}")
 
-    oof = training.cross_validate(frame, cfg)
+    oof = training.cross_validate_timeline(frame, cfg)  # full timeline: alerts after recovery too
     metrics, details = training.evaluate(frame, oof, episodes, cfg, excluded)
     version = time.strftime("%Y%m%d-%H%M%S")
     bundle = training.fit_bundle(frame, cfg, version=version)

@@ -607,6 +607,65 @@
       "id": 10
     },
     {
+      "type": "timeseries",
+      "title": "Model drift (live data vs training data)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (host) (pmims_ml_drift{host=~\"$host\"})",
+          "legendFormat": "{{host}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 4
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "description": "Typical deviations between the host's live 35-min median and the model's training data (worst signal). Above 4 for 30 min = ModelDriftDetected: the model never saw this host's normal behaviour; FailurePredicted is suppressed.",
+      "id": 11
+    },
+    {
       "type": "logs",
       "title": "Remediation audit log",
       "datasource": {
@@ -615,7 +674,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 36,
         "w": 24,
         "h": 9
       },
@@ -634,7 +693,7 @@
         "wrapLogMessage": true,
         "sortOrder": "Descending"
       },
-      "id": 11
+      "id": 12
     }
   ]
 }

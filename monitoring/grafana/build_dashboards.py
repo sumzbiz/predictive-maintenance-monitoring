@@ -309,11 +309,21 @@ def predictions() -> dict:
             "none",
             {"x": 12, "y": 22, "w": 12, "h": 7},
         ),
+        timeseries(
+            "Model drift (live data vs training data)",
+            [target(f"max by (host) (pmims_ml_drift{{{HOST_FILTER}}})", "{{host}}")],
+            "none",
+            {"x": 0, "y": 29, "w": 24, "h": 7},
+            thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 4}],
+            description="Typical deviations between the host's live 35-min median and the "
+            "model's training data (worst signal). Above 4 for 30 min = ModelDriftDetected: the "
+            "model never saw this host's normal behaviour; FailurePredicted is suppressed.",
+        ),
         {
             "type": "logs",
             "title": "Remediation audit log",
             "datasource": LOKI,
-            "gridPos": {"x": 0, "y": 29, "w": 24, "h": 9},
+            "gridPos": {"x": 0, "y": 36, "w": 24, "h": 9},
             "targets": [
                 {
                     "datasource": LOKI,

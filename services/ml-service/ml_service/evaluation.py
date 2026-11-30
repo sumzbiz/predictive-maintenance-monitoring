@@ -67,6 +67,83 @@ def alert_onsets(
     return pd.DataFrame(onsets, columns=["host", "timestamp"])
 
 
+def firing_mask(
+    frame: pd.DataFrame, condition: pd.Series, for_s: float, step: int = STEP_S
+) -> pd.Series:
+    """Per row: would the alert be FIRING here (condition held for >= for_s; it resolves as
+    soon as the condition is false, like Prometheus)."""
+    needed = max(1, int(round(for_s / step)))
+    firing = pd.Series(False, index=frame.index)
+    data = frame[["timestamp", "host"]].assign(cond=condition.to_numpy())
+    for _, g in data.sort_values("timestamp").groupby("host"):
+        run, prev_ts = 0, None
+        for idx, ts, cond in zip(
+            g.index, g["timestamp"].to_numpy(), g["cond"].to_numpy(), strict=True
+        ):
+            if prev_ts is not None and ts - prev_ts > 2 * step:
+                run = 0
+            run = run + 1 if cond else 0
+            firing.at[idx] = run >= needed
+            prev_ts = ts
+    return firing
+
+
+def firing_after_recovery(
+    frame: pd.DataFrame,
+    firing: pd.Series,
+    episodes: list[Episode],
+    window_s: float = 900,
+    step: int = STEP_S,
+    experiments: list[Episode] | None = None,
+) -> pd.DataFrame:
+    """Per recovered episode: minutes the predictive alert is still (or again) firing during
+    the `window_s` after the host recovered - the "after-effect" an operator would see.
+    Rows inside another experiment (`experiments`, e.g. the next fault already started on the
+    same host) are not counted: an alert there is a correct warning, not an after-effect."""
+    sick = _inside(frame, experiments or episodes)
+    rows = []
+    for ep in episodes:
+        if ep.failure is None or ep.recovered is None:
+            continue
+        after = (
+            (frame["host"] == ep.host)
+            & (frame["timestamp"] > ep.recovered)
+            & (frame["timestamp"] <= ep.recovered + window_s)
+            & ~sick
+        )
+        rows.append(
+            {
+                "episode_id": ep.episode_id,
+                "alert_min_after_recovery": float(firing[after].sum()) * step / 60,
+            }
+        )
+    return pd.DataFrame(rows, columns=["episode_id", "alert_min_after_recovery"])
+
+
+def healthy_alert_minutes(
+    frame: pd.DataFrame, firing: pd.Series, experiments: list[Episode], step: int = STEP_S
+) -> tuple[float, float]:
+    """(minutes a predictive alert was firing while the host was healthy, healthy hours).
+
+    Healthy = outside every experiment's [fault start, recovery]. One number for everything
+    an operator would call noise: new false alarms AND alerts lingering after a recovery.
+    """
+    healthy = ~_inside(frame, experiments)
+    return float((firing & healthy).sum()) * step / 60, float(healthy.sum()) * step / 3600
+
+
+def _inside(frame: pd.DataFrame, experiments: list[Episode]) -> pd.Series:
+    """Rows of a host while one of its experiments is active: [fault start, recovery]."""
+    sick = pd.Series(False, index=frame.index)
+    for ep in experiments:
+        sick |= (
+            (frame["host"] == ep.host)
+            & (frame["timestamp"] >= ep.start)
+            & (frame["timestamp"] <= ep.end)
+        )
+    return sick
+
+
 def episode_lead_times(onsets: pd.DataFrame, episodes: list[Episode]) -> pd.DataFrame:
     """Per failed episode: the first alert between fault start and failure, and its lead time."""
     rows = []

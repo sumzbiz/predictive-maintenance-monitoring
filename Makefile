@@ -165,7 +165,7 @@ export-data: ## Export the metrics of all labelled episodes to data/raw/*.csv
 # ---------------------------------------------------------------------
 # ML (Phase 3)
 # ---------------------------------------------------------------------
-.PHONY: train notebooks
+.PHONY: train notebooks experiments
 MLFLOW_URI ?= http://localhost:5000
 train: $(BIN)/activate ## Train + evaluate models, log to MLflow, promote if better
 	$(call need,services/ml-service/train.py,3)
@@ -173,6 +173,9 @@ train: $(BIN)/activate ## Train + evaluate models, log to MLflow, promote if bet
 
 notebooks: $(BIN)/activate ## Regenerate and execute the EDA + evaluation notebooks
 	$(BIN)/python notebooks/build_notebooks.py --execute
+
+experiments: $(BIN)/activate ## Re-run the after-effect + drift-guard experiments (RESULTS.md 5)
+	$(BIN)/python scripts/experiments.py
 
 # ---------------------------------------------------------------------
 # End-to-end (Phase 4)

@@ -35,8 +35,12 @@ RECORDING_RULES = [
     "pmims:http_latency_p95:seconds",
 ]
 OK, FAIL, WAIT = "\033[32mOK  \033[0m", "\033[31mFAIL\033[0m", "\033[33m--  \033[0m"
-# Series that only exist after an event (an alert firing, a remediation decision).
-EVENT_METRICS = ("ALERTS", "pmims_remediation_actions_total")
+# Series that may legitimately be empty, and why.
+EVENT_METRICS = {
+    "ALERTS": "empty until an alert fires",
+    "pmims_remediation_actions_total": "empty until an alert fires",
+    "pmims_ml_drift": "empty until a model trained with the drift guard is loaded",
+}
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -135,9 +139,9 @@ def check_grafana(grafana: str, prom: str, auth: tuple[str, str]) -> bool:
                     continue
                 expr = tgt["expr"].replace('=~"$host"', '=~".+"')
                 has_data = bool(prom_query(prom, expr))
-                if not has_data and any(m in expr for m in EVENT_METRICS):
-                    # Alert / remediation panels are legitimately empty until something fires.
-                    print(f"      {WAIT} panel '{panel['title']}' (empty until an alert fires)")
+                why = next((w for m, w in EVENT_METRICS.items() if m in expr), None)
+                if not has_data and why:
+                    print(f"      {WAIT} panel '{panel['title']}' ({why})")
                     continue
                 good &= has_data
                 print(f"      {OK if has_data else FAIL} panel '{panel['title']}'")

@@ -4,7 +4,7 @@ import export_dataset
 import numpy as np
 import pandas as pd
 import pytest
-from ml_service import evaluation, features, forecast, labels, training
+from ml_service import drift, evaluation, features, forecast, labels, training
 from ml_service.labels import FAILURE_TYPES, Episode
 from ml_service.main import predict_hosts
 from ml_service.models import ModelBundle
@@ -60,7 +60,7 @@ def trained():
     metrics, episodes = synthetic()
     cfg = training.TrainConfig(folds=4)
     frame = training.prepare(metrics, episodes, cfg)
-    oof = training.cross_validate(frame, cfg)
+    oof = training.cross_validate_timeline(frame, cfg)  # full timeline: alerts after recovery too
     scores, details = training.evaluate(frame, oof, episodes, cfg)
     bundle = training.fit_bundle(frame, cfg)
     return metrics, episodes, frame, scores, details, bundle
@@ -102,6 +102,65 @@ def test_labels_pre_failure_in_failure_and_normal():
     assert at(12)["segment"].item() == ep.episode_id
 
 
+def test_rows_after_recovery_are_normal_and_stay_in_the_episode_group():
+    metrics, episodes = synthetic(hours=1)
+    feats = features.build_features(metrics)
+    ep = episodes[0]  # h1 disk_fill: failure at 25 min, recovered at 28 min
+    on_h1 = feats["host"] == "h1"
+
+    def at(lab, minute):
+        return lab[on_h1 & (feats["timestamp"] == START + minute * 60)].iloc[0]
+
+    old = labels.label_rows(feats, episodes, horizon_s=1800)
+    new = labels.label_rows(feats, episodes, horizon_s=1800, score_after_recovery=True)
+    assert not at(old, 29)["usable"]  # old rule: dropped for 5 min after recovery
+    assert not at(new, 26)["usable"]  # still excluded while the failure lasts
+    row = at(new, 29)
+    assert row["usable"] and row["label"] == "none"  # "just recovered" is normal
+    assert row["segment"] == ep.episode_id  # same CV fold as the episode it remembers
+    later = at(new, 40)  # beyond the 5-min grace, within the 15-min feature memory
+    assert later["episode_id"] == "" and later["segment"] == ep.episode_id
+
+
+def test_drop_from_peak_feature_marks_a_recovery():
+    metrics, _ = synthetic(hours=1)
+    feats = features.build_features(metrics)
+    h1 = feats[feats["host"] == "h1"].set_index("timestamp")
+    assert h1.loc[START + 20 * 60, "disk_drop_15m"] < 0.02  # ramping up: at its peak
+    assert h1.loc[START + 29 * 60, "disk_drop_15m"] > 0.8  # recovered: far below the peak
+    assert "disk_drop_15m" not in features.ANOMALY_COLUMNS
+
+
+def test_firing_mask_and_noise_on_healthy_hosts():
+    frame = pd.DataFrame({"timestamp": np.arange(0, 600, 15), "host": "h"})  # 40 rows
+    cond = pd.Series([False] * 10 + [True] * 20 + [False] * 10)
+    firing = evaluation.firing_mask(frame, cond, for_s=60)  # needs 4 rows
+    assert not firing.iloc[12] and firing.iloc[13] and firing.iloc[29] and not firing.iloc[30]
+    ep = Episode("e", "disk_fill", "h", start=0, failure=200, stop=210, recovered=300)
+    after = evaluation.firing_after_recovery(frame, firing, [ep], window_s=300)
+    assert after["alert_min_after_recovery"].item() == pytest.approx(9 * 15 / 60)  # rows 21..29
+    minutes, hours = evaluation.healthy_alert_minutes(frame, firing, [ep])
+    assert minutes == pytest.approx(9 * 15 / 60)  # only the part after the recovery is noise
+    assert hours == pytest.approx(19 * 15 / 3600)  # rows 21..39 are healthy
+
+
+def test_drift_guard_flags_a_shifted_host_but_not_a_normal_one():
+    rng = np.random.default_rng(1)
+    train = pd.DataFrame(
+        {"memory": 0.15 + rng.normal(0, 0.01, 500), "cpu": 0.1 + rng.normal(0, 0.01, 500)}
+    )
+    ref = drift.reference_stats(train)
+    assert ref["memory"]["median"] == pytest.approx(0.15, abs=0.005)
+    assert ref["memory"]["spread"] >= drift.ABS_FLOOR["memory"]  # floor for a quiet signal
+    same = train.sample(140, random_state=0)
+    assert drift.host_drift(same, ref)["score"] < 1
+    aws_like = same.assign(memory=same["memory"] + 0.40)  # 15 % -> 55 %, as on the EC2 hosts
+    found = drift.host_drift(aws_like, ref)
+    assert found["signal"] == "memory" and found["score"] > drift.THRESHOLD
+    assert drift.host_drift(same.head(5), ref) is None  # too little data: no verdict
+    assert drift.host_drift(same, None) is None  # bundle without reference (older model)
+
+
 def test_load_episodes_from_events(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text(
@@ -138,6 +197,8 @@ def test_pipeline_predicts_failures_before_the_classic_alerts(trained):
     assert scores["ml_detection_rate"] >= 0.75
     assert scores["ml_lead_time_median_min"] > 2
     assert scores["classic_lead_time_median_min"] <= 0  # reactive: at or after the failure
+    assert scores["ml_alert_min_while_healthy_per_hour"] >= 0  # noise metric is reported
+    assert "ml_alert_min_after_recovery_mean" in scores
     # Holt is exact once a trend exists (the first 1-2 ramp minutes are unforecastable and
     # inflate the mean), and beats the straight-line baseline.
     assert scores["tte_median_ae_min_holt"] < 1
@@ -167,6 +228,12 @@ def test_bundle_roundtrip_and_online_prediction(trained, tmp_path):
     calm = predict_hosts(window, loaded)
     assert all(r["failure_probability"]["any"] < 0.5 for r in calm.values())
     assert 0 <= h1["anomaly_score"] <= 1
+    # Drift guard: calm hosts look like the training data.
+    assert all(r["drift"]["score"] < drift.THRESHOLD for r in calm.values())
+    # A bundle saved before the drift guard existed has no reference: predictions still work.
+    loaded.reference = None
+    old = predict_hosts(window, loaded)
+    assert "drift" not in old["h1"] and "failure_probability" in old["h1"]
 
 
 def test_predict_without_model_still_forecasts():

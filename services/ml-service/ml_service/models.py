@@ -32,6 +32,9 @@ class ModelBundle:
     threshold: float = 0.5
     version: str = "dev"
     metrics: dict[str, float] = field(default_factory=dict)
+    # Normal-operation statistics of the training data, for the drift guard (ml_service.drift).
+    # A plain default (not a factory) so bundles saved before this field existed still load.
+    reference: dict | None = None
 
     @property
     def classes(self) -> list[str]:

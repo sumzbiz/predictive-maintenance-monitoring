@@ -93,6 +93,11 @@ inhibit_rules:
   - source_matchers: ['kind="reactive"']
     target_matchers: ['kind="predictive"']
     equal: [host, failure_type]
+  # The classifier is not trustworthy on a host whose normal data it never saw (drift);
+  # the trend forecast (ResourceExhaustionPredicted) does not depend on training data.
+  - source_matchers: ['alertname="ModelDriftDetected"']
+    target_matchers: ['alertname="FailurePredicted"']
+    equal: [host]
 
 receivers:
   - name: remediation

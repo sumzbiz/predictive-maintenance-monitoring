@@ -91,3 +91,29 @@ tests:
               summary: "Disk on target-1 is 97% full"
               reason: "Disk usage above 95 %"
               suggested_action: "clean_old_logs"
+
+  - name: drift alert needs 30 minutes and names the worst signal (an incident ramp is shorter)
+    interval: 1m
+    input_series:
+      - series: 'pmims_ml_drift{host="target-1",signal="memory"}'
+        values: "12x45"
+      - series: 'pmims_ml_drift{host="target-1",signal="cpu"}'
+        values: "1x45"
+      - series: 'pmims_ml_drift{host="target-2",signal="disk"}'
+        values: "0.5 0.5 9x20 0.5x23" # a 20-min fault ramp: never 30 min in a row
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ModelDriftDetected
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: ModelDriftDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: meta
+              host: target-1
+              signal: memory
+            exp_annotations:
+              summary: "target-1: live data differs from the model's training data"
+              reason: "The 35-min median of memory is 12.0 typical deviations away from what the model was trained on - this host's normal behaviour was never in the training data."
+              suggested_action: "Retrain on data from this environment (make train / deploy/aws-datagen.sh). FailurePredicted is suppressed for this host until then."

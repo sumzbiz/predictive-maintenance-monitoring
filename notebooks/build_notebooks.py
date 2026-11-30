@@ -150,8 +150,9 @@ EVAL = [
     (
         "code",
         """\
-oof = training.cross_validate(frame, cfg)
-scores, details = training.evaluate(frame, oof, episodes, cfg, excluded)
+timeline = training.cross_validate_timeline(frame, cfg)  # every row of each test fold
+scores, details = training.evaluate(frame, timeline, episodes, cfg, excluded)
+oof = timeline[frame.loc[timeline.index, "usable"].to_numpy()]  # the scored rows
 pd.Series(scores).round(3).to_frame("value")""",
     ),
     ("md", "## 1. Row-level precision / recall vs threshold"),
