@@ -56,6 +56,24 @@ pipeline transfers; a model must be trained where it runs. The AWS model reached
 (12/12 failures predicted) and raised 0 alerts in 15.5 h of healthy operation. (The forecast transfers, because it
 only extrapolates the host's own trend: 9.7 min lead on AWS.)
 
+**Q: After a failure is fixed, does your alert go away?**
+Not immediately at first – we saw it live on AWS (still firing 5 min after recovery). Root
+cause was in our labelling: rows from the failure until 5 min after recovery were dropped, so
+the model never learnt what "just recovered" looks like, and our metrics never measured it. We
+now label post-recovery rows as normal (same CV group as the episode – no leakage), added a
+"drop from the 15-min peak" feature, and measure alert minutes on healthy hosts: 12.1 → 1.5
+min/h on AWS, 5.4 → 1.6 locally, lead time unchanged (RESULTS §5.1). Trade-off stated openly:
+one extra short false-alarm onset on AWS.
+
+**Q: How would the system notice a model that does not fit the environment?**
+Drift guard: the model stores the median and spread of its normal training data; the ML service
+compares every host's live 35-min median with it (robust z-score with floors). Above 4 for 30
+minutes → ModelDriftDetected, and Alertmanager suppresses FailurePredicted for that host (the
+trend forecast stays). Replaying our real data: 0 % alert time for a model in its own
+environment, 83 % for the local model on AWS data – exactly the mistake we made by hand
+(RESULTS §5.2). Why medians and 30 minutes: a real incident also moves the data, but our fault
+ramps last 12–20 minutes; a different normal lasts forever.
+
 **Q: What stops the remediation from doing damage?**
 DRY_RUN by default; only 4 allowlisted actions with fixed commands; action chosen by a table
 from `failure_type`, never from alert text; unknown hosts refused (a test sends
@@ -100,8 +118,9 @@ Anomaly ≠ failure: unusual but harmless behaviour is common. It is an `info` a
   A crash with no precursor cannot be predicted from metrics.
 * Time-of-day features exist but are unused: a few hours of data would only teach the model when
   experiments ran.
-* After-effects: 15-min windows "remember" a recovered experiment for a few minutes (both
-  remaining false alarms).
+* After-effects: 15-min windows "remember" a recovered experiment. Reduced, not gone: after the
+  fix (RESULTS §5.1) 0.7 min (local) / 0.3 min (AWS) of alert per recovery on average,
+  max 4.75 min.
 * The local model does not transfer to AWS (see above); every environment needs its own data.
 * Single region, single AZ, one monitoring server (no HA); remediation tested in DRY_RUN.
 
@@ -109,7 +128,7 @@ Anomaly ≠ failure: unusual but harmless behaviour is common. It is an `info` a
 
 * Collect weeks of normal data → time-of-day/seasonality, then compare Prophet properly.
 * More failure types (network partitions, dependency latency, file-descriptor leaks).
-* Online drift detection: compare live feature distributions with the training data and block
-  a model automatically when they diverge (would have caught the AWS transfer problem).
+* Drift guard v2: per-signal distributions (PSI / KS test) instead of a median shift, and
+  automatic retraining when drift persists (now: alert + suppression, retraining is manual).
 * Cost-aware remediation policies and an approval step in Slack for live actions.
 * High availability: Prometheus pair or remote write; Alertmanager cluster.

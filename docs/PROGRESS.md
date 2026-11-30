@@ -13,6 +13,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 6 – CI/CD | ✅ private repo; CI green (7/7 jobs); CD (push → CI → deploy → smoke) and weekly retrain proven green on AWS, then destroyed |
 | 7 – Evaluation | ✅ 12/12 AWS failures predicted (median lead 12.2 min, F1 0.96); 0 alerts in 15.5 h idle |
 | 8 – Documentation | ✅ README (setup in < 10 commands, CI/CD), ARCHITECTURE (+ CI/CD), RESULTS, VIVA_NOTES, RUNBOOK, DEMO |
+| + Enhancements | ✅ after-effect fixed (healthy-host alert time −70 % local / −87 % AWS), drift guard (catches the local-model-on-AWS mistake) – RESULTS §5 |
 
 ---
 
@@ -319,3 +320,37 @@ remediation logged ✅, host recovered ✅. Report: `data/e2e/e2e_disk_fill_targ
   owner's instruction, `make destroy` (44 resources destroyed; verified 0 instances, volumes,
   EIPs). Kept: remote-state bucket + lock table (`make destroy-bootstrap`), two free Standard
   SSM parameters `/pmims/*` (created by `scripts/deploy.sh`, reused on the next deploy).
+
+## Enhancements (2026-11-30)
+Goal: fix the two weaknesses the evaluation exposed, measured on the real datasets
+(`make experiments`; details RESULTS.md §5).
+
+### Done
+- **After-effect.** Root cause found in the labels, not the model: rows from the failure until
+  5 min after recovery were dropped, so (a) the model never learnt "just recovered" and (b) the
+  metrics could not see alerts that stay on after a recovery. Fix: post-recovery rows are
+  normal + scored (same CV group), new `drop_15m` features, CV predictions on the full
+  timeline, new metrics (alert minutes after recovery / on healthy hosts). Result: healthy-host
+  alert time 5.35 → 1.59 min/h (local), 12.11 → 1.53 min/h (AWS), detection and lead time
+  unchanged.
+- **Drift guard.** `ml_service/drift.py`, reference stats in the bundle (old bundles still load),
+  `pmims_ml_drift`, `ModelDriftDetected` (> 4 for 30 m, promtool test incl. a 20-min ramp that
+  must NOT fire), Alertmanager inhibits FailurePredicted on that host, Grafana panel, smoke
+  check tolerates an empty drift panel for old models. Replay: 0 % alert time in the model's
+  own environment, 83 % for the local model on AWS data.
+- Telegram: already supported by `scripts/render_alertmanager.py` (token via file) – no change.
+
+### Problems met
+1. First comparison showed AWS "normal hours" 2.0 → 0.8 h: the change had widened
+   `episode_id` together with the CV group. Fixed: only the CV group grows.
+2. "Alert minutes after recovery" was inflated on AWS: the next experiment often started on the
+   same host < 15 min after a recovery – a correct warning. The metric now counts healthy time
+   only (debugged per episode before trusting the numbers).
+
+### Honest trade-offs
+- AWS: one extra short false-alarm onset (1 → 2) while total noise drops 37.5 → 4.75 min.
+- Row-level F1 not comparable across label definitions (harder rows now scored).
+- The deployed models predate the guard; it becomes active with the next training.
+
+### Next
+- Live remediation (DRY_RUN=false) end-to-end test locally – needs Docker Desktop (owner's OK).
