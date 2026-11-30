@@ -189,3 +189,71 @@ predictive alert was still firing at the end of the exported window (15:12) – 
 All results above were downloaded first (`data/aws/`, incl. the MLflow database, model files
 and container logs in `data/aws/backup/`); then `make destroy` removed all 44 resources
 (2026-11-27 ≈ 15:15 UTC).
+
+## 5. Enhancements after the evaluation (2026-11-30)
+
+Two weaknesses found in §1–§4 were fixed and measured **on the same real datasets** (local
+simulation and the AWS run). Reproduce everything below with `make experiments`
+(`scripts/experiments.py` → `data/eval/experiments.json`). Same grouped + stratified 5-fold CV,
+same alert simulation (P ≥ 0.5 for 2 min).
+
+### 5.1 The "after-effect": alerts that stay on after the host recovered
+
+**Observed:** in the AWS live test (§4) the predictive alert was still firing 5 min after the
+host had recovered. **Root cause:** `label_rows` dropped every row from the failure until 5 min
+*after* the recovery – so the model never saw "just recovered, healthy again" (its 15-min
+windows still contain the peak and look like a build-up), and the evaluation never scored
+those minutes, so the problem was invisible in §1–§4.
+
+**Fix:** (1) rows after the recorded recovery are labelled normal and scored (they stay in the
+episode's CV group, so no leakage); (2) a new feature per signal, `drop_15m` = 15-min peak −
+current value ("it already came down"). **New metrics** (the old ones could not see it):
+alert minutes after a recovery, and alert minutes on a healthy host per hour of healthy time
+(healthy = outside every experiment's fault-start → recovery window; this covers new false
+alarms *and* lingering alerts).
+
+| Dataset | Variant | Detected | Lead (median) | Alert min. after recovery (mean / max, episodes) | **Alert min. on healthy hosts per hour** | New false-alarm onsets |
+|---|---|---|---|---|---|---|
+| Local | before (old labels, old features) | 8/8 | 13.3 | 2.31 / 6.25 (7 of 8) | 5.35 | 2 |
+| Local | **after (both changes)** | 8/8 | 13.3 | **0.69 / 4.75 (2 of 8)** | **1.59 (−70 %)** | 0 |
+| AWS | before | 12/12 | 12.2 | 3.13 / 5.00 (12 of 12) | 12.11 | 1 |
+| AWS | **after (both changes)** | 12/12 | 12.0 | **0.29 / 2.00 (4 of 12)** | **1.53 (−87 %)** | 2 |
+
+Each change alone (same runs): new labels only → 1.66 / 3.47 min/h; new feature only → 5.42 /
+10.74 min/h – the label fix does most of the work, the feature adds to it on AWS.
+
+Honest notes:
+* On AWS one **additional** short false-alarm onset appears (1 → 2), while total alert time on
+  healthy hosts drops from 37.5 to 4.75 minutes.
+* Row-level F1 is **not comparable** between the variants: the new labels add the hard
+  post-recovery rows to the scored set. On it: local 0.950 → 0.960, AWS 0.958 → 0.925.
+* The AWS "after recovery" numbers count only healthy time: on AWS the next experiment often
+  started on the same host < 15 min after a recovery, and an alert there is a correct warning.
+
+### 5.2 Drift guard: noticing that a model does not fit the environment
+
+**Observed (§3):** the locally trained classifier gave 0.75 failure risk to healthy EC2 hosts –
+a person noticed, the system did not. **Fix:** the model bundle now stores robust statistics
+(median, IQR-based spread with floors) of its normal training data; every cycle the ML service
+compares each host's live 35-min median with them (`pmims_ml_drift`, in "typical deviations").
+`ModelDriftDetected` fires at > 4 for 30 min (longer than any fault ramp; promtool-tested) and
+Alertmanager then **suppresses FailurePredicted** for that host – the trend forecast stays
+active, it does not depend on training data.
+
+Validation – the live computation replayed every 30 s over the real datasets:
+
+| Model (training reference) | Data | Drift on healthy hosts (median) | Evaluations > 4 | **Time the drift alert fires** |
+|---|---|---|---|---|
+| local | local | 0.95 | 13.7 % (during experiments) | **0 %** |
+| AWS | AWS | 1.06 | 21.0 % (during experiments) | **0 %** |
+| **local** | **AWS** (the real §3 mistake) | **12.71** (worst signal: memory) | 100 % | **83.4 %** |
+| AWS | local | 7.15 | 100 % | 22.2 % ¹ |
+
+¹ The local recording consists of 4 continuous stretches (61, 31, 24, 86 min – the laptop
+slept in between); the alert needs 35 + 30 = 65 continuous minutes, possible only in one.
+With the guard, the §3 deployment mistake would have been flagged ~65 min after the deploy
+and the misleading FailurePredicted alerts suppressed.
+
+Not yet shown live: the guard was validated by replaying recorded data; the deployed models
+(local v2, AWS v1) predate it and carry no reference – the next `make train` / AWS retrain
+creates bundles with it (older bundles keep working, without drift values).

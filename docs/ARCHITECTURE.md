@@ -25,7 +25,7 @@ flowchart LR
         G["Grafana (dashboards as code)"]
         L["Loki"]
         MLF["MLflow (runs, model registry)"]
-        ML["ml-service (FastAPI)<br/>features · IsolationForest ·<br/>Holt forecast · RandomForest"]
+        ML["ml-service (FastAPI)<br/>features · IsolationForest ·<br/>Holt forecast · RandomForest · drift guard"]
         R["remediation-service<br/>policy · allowlist · DRY_RUN · audit"]
         LG["loadgen"]
     end
@@ -76,18 +76,23 @@ pipeline is shared, the model is not.
 ## 4. Prediction → alert → remediation
 
 1. **Features** (per host, every 15 s row): value, 5/15-min rolling mean + std, 5/15-min slope
-   of the smoothed signal, OOM kills, availability, missing-data flag (time-of-day computed,
-   not used yet).
+   of the smoothed signal, drop from the 15-min peak (marks a recovery), OOM kills,
+   availability, missing-data flag (time-of-day computed, not used yet).
 2. **Models** – `pmims_failure_probability{host, failure_type}` (RandomForest, horizon 30 min),
    `pmims_anomaly_score{host}` (IsolationForest per host, trained on normal data only),
-   `pmims_time_to_exhaustion_hours{host, resource}` (Holt linear trend, critical level 95 %).
+   `pmims_time_to_exhaustion_hours{host, resource}` (Holt linear trend, critical level 95 %),
+   and the **drift guard** `pmims_ml_drift{host, signal}`: live 35-min median vs the model's
+   normal training data, in robust standard deviations (`ml_service/drift.py`).
 3. **Alert rules** (`monitoring/prometheus/rules/common/predictive.yml`, unit-tested with
    promtool): `FailurePredicted` (P ≥ 0.5, most likely type as label), `ResourceExhaustionPredicted`
    (< 1 h to 95 %), `AnomalyDetected` (info), `PredictionsStale` (meta). All need their
    condition for **2 minutes = 4 evaluations** (protection against one-off spikes).
+   `ModelDriftDetected` (meta): drift > 4 for **30 minutes** (longer than a fault ramp).
 4. **Alertmanager** sends every alert to the remediation webhook and warnings/criticals to Slack
    (message: host, reason, confidence, predicted time, suggested action). A reactive alert
-   for the same host + failure type **inhibits** the predictive one.
+   for the same host + failure type **inhibits** the predictive one; `ModelDriftDetected`
+   inhibits `FailurePredicted` on that host (the classifier is not trusted where its training
+   data does not fit; the trend forecast stays active).
 5. **Remediation** maps `failure_type` → action with a fixed table, checks host allowlist,
    cooldown and rate limit, then logs (DRY_RUN) or executes, and audits every decision.
 
