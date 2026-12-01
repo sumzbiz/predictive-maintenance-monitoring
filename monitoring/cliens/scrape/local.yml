@@ -1,0 +1,57 @@
+# CLIENS local production copy (`npm run prod:up` in Cliens-main) - used ONLY for failure
+# tests, never the live site. Switched on by `make cliens-local-on` and off again by
+# `make cliens-local-off`, so a stopped copy does not raise TargetDown alerts.
+# The copy publishes its metrics gateway on 127.0.0.1:9180 of this PC.
+scrape_configs:
+  - job_name: cliens-local-node
+    metrics_path: /node
+    static_configs:
+      - targets: ["host.docker.internal:9180"]
+        labels: { host: cliens-local }
+    metric_relabel_configs:
+      # Mark what to keep in a temporary label (dropped after relabelling), then keep only
+      # marked series: the host series we use, plus the disk Docker Desktop keeps all
+      # container data on (mounted at /var/lib) - not the dozens of WSL mounts.
+      - source_labels: [__name__]
+        regex: node_(cpu_seconds_total|memory_MemAvailable_bytes|memory_MemTotal_bytes|vmstat_oom_kill|load1|boot_time_seconds)
+        target_label: __tmp_keep
+        replacement: "1"
+      - source_labels: [__name__, mountpoint]
+        regex: node_filesystem_(avail|size)_bytes;/var/lib
+        target_label: __tmp_keep
+        replacement: "1"
+      - source_labels: [__tmp_keep]
+        regex: "1"
+        action: keep
+
+  - job_name: cliens-local-containers
+    metrics_path: /containers
+    static_configs:
+      - targets: ["host.docker.internal:9180"]
+        labels: { host: cliens-local }
+    metric_relabel_configs:
+      - source_labels: [container_label_com_docker_compose_project]
+        regex: cliens-prod-local
+        action: keep
+      - source_labels: [__name__]
+        regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|oom_events_total|last_seen|start_time_seconds|spec_memory_limit_bytes)
+        action: keep
+
+  - job_name: cliens-local-api
+    metrics_path: /api
+    static_configs:
+      - targets: ["host.docker.internal:9180"]
+        labels: { host: cliens-local }
+
+  - job_name: cliens-local-probe
+    metrics_path: /probe
+    params: { module: [http_2xx] }
+    file_sd_configs:
+      - files: [/etc/prometheus/cliens/targets/local-probe.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: cliens-blackbox:9115

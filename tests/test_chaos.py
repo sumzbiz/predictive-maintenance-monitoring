@@ -357,3 +357,41 @@ def test_aws_executor_runs_agent_as_systemd_unit_via_ssm(monkeypatch):
     ex.stop_app("target-1")
     stop = json.loads(calls[-2][calls[-2].index("--parameters") + 1])["commands"][0]
     assert stop == "docker stop -t 10 pmims-app"
+
+
+# ---------------------------------------------------------------------------
+# CLIENS local production copy (never the live site)
+# ---------------------------------------------------------------------------
+class FakeCliensExecutor(FakeExecutor):
+    env = "cliens-local"
+
+
+def test_cliens_executor_targets_only_the_local_copy_and_caps_it_first():
+    calls = []
+
+    def runner(cmd, **_kwargs):
+        calls.append(cmd)
+
+    ex = chaos.CliensLocalExecutor(runner=runner)
+    ex.prepare("cliens-local")
+    assert calls[0] == ["docker", "update", "--cpus", "2", "--memory", "1700m",
+                        "--memory-swap", "1700m", "cliens-prod-local-api-1"]  # fmt: skip
+    with pytest.raises(ValueError, match="only targets 'cliens-local'"):
+        ex.app_container("cliens")  # the live site can never be a chaos target
+    with pytest.raises(ValueError, match="disk_fill"):
+        ex.helper_start("cliens-local", "disk_fill", ["fill"])
+
+
+def test_cliens_service_crash_is_a_sudden_stop_and_restart(tmp_path):
+    clock = FakeClock()
+    ex = FakeCliensExecutor()
+    prom = FakeProm(clock, fail_after=150, recover_after=400)
+    labels = chaos.LabelStore(tmp_path / "events.jsonl")
+    chaos.run_episode(
+        chaos.SCENARIOS["service_crash"], "cliens-local", ex, prom, labels, 120, 30,
+        stop_event=FakeStopEvent(clock), clock=clock,
+    )  # fmt: skip
+    names = [c[0] for c in ex.calls]
+    assert names[0] == "prepare"
+    assert "agent_start" not in names and "agent_stop" not in names
+    assert names.index("stop_app") < names.index("start_app")

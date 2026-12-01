@@ -121,6 +121,37 @@ class LocalDockerExecutor:
         self.docker("start", self.app_container(target), check=False)
 
 
+class CliensLocalExecutor(LocalDockerExecutor):
+    """The CLIENS local production copy (`npm run prod:up` in Cliens-main) - NEVER the live site.
+
+    The only target is host `cliens-local`, i.e. the copy's API container. Before a fault starts
+    the container is capped like the t3.small the real site runs on (`docker update`, undone by
+    recreating the container), so a memory leak can never take this PC's memory. Not offered:
+    disk_fill (the copy's disk is Docker Desktop's own, shared with every other project) and
+    the gradual service degradation (CLIENS has no fault switch: the crash is sudden).
+    """
+
+    env = "cliens-local"
+    data_dir = "/tmp"  # noqa: S108 - inside the copy's API container
+    API = "cliens-prod-local-api-1"
+    # t3.small: 2 vCPUs; 1700 MB for the API leaves ~300 MB of the 2 GiB for db, web, exporters.
+    LIMITS = ("--cpus", "2", "--memory", "1700m", "--memory-swap", "1700m")
+
+    def app_container(self, target: str) -> str:
+        if target != "cliens-local":
+            raise ValueError(f"the CLIENS executor only targets 'cliens-local', not {target!r}")
+        return self.API
+
+    def prepare(self, target: str) -> None:
+        self.docker("update", *self.LIMITS, self.app_container(target))
+
+    def helper_start(self, target: str, name: str, args: list[str]) -> None:
+        raise ValueError("disk_fill is not run against CLIENS (shared Docker Desktop disk)")
+
+    def helper_stop(self, target: str, name: str) -> None:
+        """Nothing to stop: helper_start never starts anything here."""
+
+
 # ---------------------------------------------------------------------------
 # Scenarios
 # ---------------------------------------------------------------------------
@@ -136,6 +167,10 @@ class Scenario:
 
     def start(self, ex, target: str, ramp_s: float) -> None:
         ramp = ["--ramp-seconds", str(int(ramp_s))]
+        if getattr(ex, "env", None) == "cliens-local":
+            ex.prepare(target)  # cap the copy's API like the real t3.small first
+            if self.name == "service_crash":
+                return  # no fault switch in CLIENS: the API simply dies at the end of the ramp
         if self.name == "disk_fill":
             args = ["fill", "--name", self.name, "--dir", f"{ex.data_dir}/logs/archive", *ramp]
             ex.helper_start(target, self.name, args)
@@ -150,7 +185,8 @@ class Scenario:
     def on_ramp_end(self, ex, target: str) -> None:
         """service_crash: after degrading for the whole ramp, the service dies."""
         if self.name == "service_crash":
-            ex.agent_stop(target, self.name)  # removes the fault file first
+            if ex.env != "cliens-local":
+                ex.agent_stop(target, self.name)  # removes the fault file first
             ex.stop_app(target)
 
     def stop(self, ex, target: str) -> None:
@@ -158,7 +194,8 @@ class Scenario:
             ex.helper_stop(target, self.name)
         elif self.name == "service_crash":
             ex.start_app(target)
-            ex.agent_stop(target, self.name)
+            if ex.env != "cliens-local":
+                ex.agent_stop(target, self.name)
         else:
             ex.agent_stop(target, self.name)
 
@@ -506,6 +543,8 @@ def make_executor(env: str):
     server (no Terraform there) via PMIMS_BUCKET + EC2 tag discovery."""
     if env == "local":
         return LocalDockerExecutor()
+    if env == "cliens-local":
+        return CliensLocalExecutor()
     import os
 
     if os.getenv("PMIMS_BUCKET"):
@@ -527,7 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run one labelled chaos episode.")
     parser.add_argument("--scenario", required=True, choices=SCENARIO_NAMES)
     parser.add_argument("--target", default="target-1")
-    parser.add_argument("--env", default="local", choices=["local", "aws"])
+    parser.add_argument("--env", default="local", choices=["local", "aws", "cliens-local"])
     parser.add_argument("--ramp-minutes", type=float, default=10)
     parser.add_argument("--hold-minutes", type=float, help="default depends on the scenario")
     parser.add_argument("--prometheus", default="http://localhost:9090")

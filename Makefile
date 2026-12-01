@@ -266,6 +266,48 @@ destroy-bootstrap: ## Delete the remote-state bucket + lock table (after destroy
 	terraform -chdir=$(TF_BOOTSTRAP) destroy -auto-approve
 
 # ---------------------------------------------------------------------
+# CLIENS - PMIMS watching a real website (docs/CLIENS.md). Needs the local stack running.
+# ---------------------------------------------------------------------
+CLIENS_DIR ?= Cliens-main
+CLIENS_SCRAPE := monitoring/cliens/generated/scrape.d
+CLIENS_TARGETS := monitoring/cliens/generated/targets
+COMPOSE_CLIENS := $(COMPOSE_LOCAL) -f docker-compose.cliens.yml
+.PHONY: cliens-up cliens-down cliens-local-on cliens-local-off cliens-status
+
+cliens-up: ## Watch CLIENS on AWS: session credentials, SSM tunnel, rules, alerts (fixes stay dry-run)
+	$(IN_REPO) bash scripts/cliens_credentials.sh
+	@$(IN_REPO) url=$$(terraform -chdir=$(CLIENS_DIR)/infra/aws output -raw url) && [ -n "$$url" ] || \
+		{ echo "No CLIENS deployment found (terraform -chdir=$(CLIENS_DIR)/infra/aws output url)."; exit 1; }; \
+	mkdir -p $(CLIENS_SCRAPE) $(CLIENS_TARGETS) && \
+	printf '[{"targets": ["%s/", "%s/api/health/ready"], "labels": {"host": "cliens"}}]\n' "$$url" "$$url" > $(CLIENS_TARGETS)/aws-probe.json && \
+	cp monitoring/cliens/scrape/aws.yml $(CLIENS_SCRAPE)/aws.yml && \
+	echo "CLIENS live site: $$url"
+	$(IN_REPO) $(COMPOSE_CLIENS) up -d --build cliens-tunnel cliens-blackbox
+	$(IN_REPO) $(COMPOSE_CLIENS) up -d --no-deps prometheus remediation-service
+	@echo "Watching CLIENS. Status: make cliens-status   Stop: make cliens-down"
+
+cliens-local-on: ## Also watch the CLIENS local production copy (for failure tests only)
+	@$(IN_REPO) test -f $(CLIENS_SCRAPE)/aws.yml || { echo "Run 'make cliens-up' first."; exit 1; }
+	@$(IN_REPO) printf '[{"targets": ["http://host.docker.internal/", "http://host.docker.internal/api/health/ready"], "labels": {"host": "cliens-local"}}]\n' \
+		> $(CLIENS_TARGETS)/local-probe.json && cp monitoring/cliens/scrape/local.yml $(CLIENS_SCRAPE)/local.yml
+	@curl -fsS -X POST http://127.0.0.1:9090/-/reload && echo "Prometheus now also scrapes the local copy (host cliens-local)."
+
+cliens-local-off: ## Stop watching the CLIENS local production copy
+	@$(IN_REPO) rm -f monitoring/cliens/generated/scrape.d/local.yml monitoring/cliens/generated/targets/local-probe.json
+	@curl -fsS -X POST http://127.0.0.1:9090/-/reload && echo "Local copy jobs removed."
+
+cliens-status: ## CLIENS: tunnel log, scrape health, latest predictions
+	@$(IN_REPO) docker logs --tail 3 pmims-cliens-tunnel 2>&1 || true
+	@$(IN_REPO) $(PY) scripts/cliens_status.py
+
+cliens-down: ## Stop watching CLIENS (back to plain PMIMS; CLIENS itself keeps running)
+	$(IN_REPO) rm -f monitoring/cliens/generated/scrape.d/aws.yml monitoring/cliens/generated/scrape.d/local.yml \
+		monitoring/cliens/generated/targets/aws-probe.json monitoring/cliens/generated/targets/local-probe.json
+	$(IN_REPO) docker rm -f pmims-cliens-tunnel pmims-cliens-blackbox >/dev/null 2>&1 || true
+	$(IN_REPO) $(COMPOSE_LOCAL) up -d --no-deps prometheus remediation-service
+	@echo "CLIENS overlay removed. (The site on AWS is untouched; its credentials file expires on its own.)"
+
+# ---------------------------------------------------------------------
 # Housekeeping
 # ---------------------------------------------------------------------
 .PHONY: clean

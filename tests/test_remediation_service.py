@@ -232,3 +232,96 @@ def test_aws_executor_reports_failures_and_unknown_hosts(monkeypatch):
     assert not ex.run("clean_old_logs", "target-1").ok
     unknown = ex.run("clean_old_logs", "target-9")  # no EC2 lookup in tests -> KeyError
     assert not unknown.ok and "KeyError" in unknown.detail
+
+
+# ---- CLIENS (the real website): own executors, routing, forced dry-run ----------
+def test_policy_restarts_the_web_server_when_the_public_site_is_down():
+    assert policy.choose_action({"failure_type": "web_down"}) == "restart_web"
+    assert "restart_web" in policy.ALLOWLIST
+
+
+def test_cliens_ssm_executor_uses_only_cliens_commands_and_tag(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ssm = FakeSsm()
+    ex = executors.CliensSsmExecutor(client=ssm, wait_s=5)
+    ex._instances = {"cliens": "i-cliens"}
+    assert ex.run("restart_container", "cliens").ok
+    assert ex.run("restart_web", "cliens").ok
+    commands = [call["Parameters"]["commands"][0] for call in ssm.sent]
+    assert commands[0].endswith("docker compose --env-file .env -f docker-compose.yml restart api")
+    assert commands[1].endswith("restart web")
+    # The disk clean-up never removes volumes or containers, only unused images/cache/logs.
+    clean = executors.CliensSsmExecutor.COMMANDS["clean_old_logs"][0]
+    assert "volume" not in clean and "docker rm" not in clean and "truncate -s 0" in clean
+    # The instance can only be CLIENS's own (tagged by its Terraform).
+    tags = {f["Name"]: f["Values"] for f in ex.instance_filters("anything")}
+    assert tags["tag:Project"] == ["building-quality-score"]
+
+
+def test_cliens_executors_refuse_actions_they_do_not_offer(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    ssm = FakeSsm()
+    ex = executors.CliensSsmExecutor(client=ssm, wait_s=5)
+    ex._instances = {"cliens": "i-cliens"}
+    refused = ex.run("scale_out_app", "cliens")  # one worker by design
+    assert not refused.ok and "not available" in refused.detail
+    assert ssm.sent == []  # nothing was sent to AWS
+    local = executors.CliensLocalDockerExecutor(transport=docker_api([]))
+    assert not local.run("clean_old_logs", "cliens-local").ok  # never prune the owner's engine
+
+
+def test_cliens_local_executor_restarts_only_the_local_copy():
+    record = []
+    ex = executors.CliensLocalDockerExecutor(transport=docker_api(record))
+    assert ex.run("restart_container", "cliens-local").ok
+    assert ex.run("restart_web", "cliens-local").ok
+    assert [path for _m, path, _b in record] == [
+        "/containers/cliens-prod-local-api-1/restart",
+        "/containers/cliens-prod-local-web-1/restart",
+    ]
+
+
+def test_routing_sends_each_host_to_its_own_executor():
+    assert executors.parse_host_executors(
+        " cliens=cliens-ssm, bad, =x, cliens-local=cliens-local-docker"
+    ) == {
+        "cliens": "cliens-ssm",
+        "cliens-local": "cliens-local-docker",
+    }
+    routed = executors.make_routed_executor("none", "cliens-local=cliens-local-docker")
+    assert routed.name == "none+cliens-local=cliens-local-docker"
+    assert routed.describe("restart_container", "cliens-local").endswith("cliens-prod-local-api-1")
+    assert routed.describe("restart_container", "target-1").endswith("(no executor configured)")
+    # Without HOST_EXECUTORS PMIMS gets exactly the executor it had before.
+    assert isinstance(executors.make_routed_executor("none"), executors.UnavailableExecutor)
+
+
+def test_forced_dry_run_host_is_never_executed_even_in_live_mode(monkeypatch):
+    calls = []
+
+    class FakeExecutor:
+        name = "fake"
+
+        def describe(self, action, host):
+            return f"{action}@{host}"
+
+        def run(self, action, host):
+            calls.append((action, host))
+            return executors.Result(True, "done")
+
+    monkeypatch.setattr(main, "DRY_RUN", False)
+    monkeypatch.setattr(main, "EXECUTOR", FakeExecutor())
+    monkeypatch.setattr(main, "KNOWN_HOSTS", {"target-1", "cliens"})
+    monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", {"cliens"})
+    client = TestClient(main.app)
+    resp = client.post(
+        "/webhook/alertmanager",
+        json=webhook(
+            alert(failure_type="service_crash", host="cliens"),
+            alert(failure_type="service_crash", host="target-1"),
+        ),
+    )
+    assert resp.json()["outcomes"] == ["dry_run", "success"]
+    assert calls == [("restart_container", "target-1")]  # the website was not touched
+    cliens = client.get("/actions", params={"host": "cliens"}).json()[0]
+    assert cliens["dry_run"] is True and cliens["outcome"] == "dry_run"

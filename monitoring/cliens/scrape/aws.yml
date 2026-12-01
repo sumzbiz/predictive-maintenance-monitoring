@@ -1,0 +1,54 @@
+# CLIENS on AWS - the real website (docs/CLIENS.md). Copied into the generated scrape.d
+# folder by `make cliens-up`. Everything goes through ONE SSM tunnel (services/cliens-tunnel)
+# to the localhost-only metrics gateway on the instance (Cliens-main/deploy/metrics-gateway.Caddyfile).
+scrape_configs:
+  # Host CPU, memory, disk and OOM kills of the t3.small.
+  - job_name: cliens-node
+    metrics_path: /node
+    static_configs:
+      - targets: ["cliens-tunnel:9180"]
+        labels: { host: cliens }
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: node_(cpu_seconds_total|memory_MemAvailable_bytes|memory_MemTotal_bytes|vmstat_oom_kill|filesystem_avail_bytes|filesystem_size_bytes|load1|boot_time_seconds)
+        action: keep
+      # Only the root filesystem: the instance has a single 20 GB volume.
+      - source_labels: [__name__, mountpoint]
+        regex: node_filesystem_.+;/.+
+        action: drop
+
+  # Per-container CPU, memory and OOM kills (api, db, web and the exporters).
+  - job_name: cliens-containers
+    metrics_path: /containers
+    static_configs:
+      - targets: ["cliens-tunnel:9180"]
+        labels: { host: cliens }
+    metric_relabel_configs:
+      - source_labels: [container_label_com_docker_compose_project]
+        regex: building-quality-score
+        action: keep
+      - source_labels: [__name__]
+        regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|oom_events_total|last_seen|start_time_seconds)
+        action: keep
+
+  # The API's own metrics: requests by route, latency, upstream calls, rate limiting, model.
+  - job_name: cliens-api
+    metrics_path: /api
+    static_configs:
+      - targets: ["cliens-tunnel:9180"]
+        labels: { host: cliens }
+
+  # The public site checked from outside, like a visitor (also gives a steady trickle of real
+  # requests, so request rate, error ratio and latency are never empty).
+  - job_name: cliens-probe
+    metrics_path: /probe
+    params: { module: [http_2xx] }
+    file_sd_configs:
+      - files: [/etc/prometheus/cliens/targets/aws-probe.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: cliens-blackbox:9115

@@ -11,6 +11,12 @@ global:
 rule_files:
   - /etc/prometheus/rules/common/*.yml   # alert rules shared by local and AWS
   - /etc/prometheus/rules/env/*.yml      # environment-specific recording rules
+  - /etc/prometheus/rules/extra/*.yml    # optional overlays (CLIENS: docker-compose.cliens.yml)
+
+# Optional extra scrape jobs. Nothing is mounted here by docker-compose.local.yml, so plain
+# PMIMS is unchanged; the CLIENS overlay (make cliens-up) mounts its jobs here.
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
 
 alerting:
   alertmanagers:

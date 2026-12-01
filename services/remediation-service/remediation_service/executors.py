@@ -172,19 +172,21 @@ class AwsSsmExecutor:
         if host not in self._instances:
             if self.ec2 is None:
                 raise KeyError(host)
-            resp = self.ec2.describe_instances(
-                Filters=[
-                    {"Name": "tag:Project", "Values": ["pmims"]},
-                    {"Name": "tag:Role", "Values": ["target"]},
-                    {"Name": "tag:PmimsHost", "Values": [host]},
-                    {"Name": "instance-state-name", "Values": ["running"]},
-                ]
-            )
+            resp = self.ec2.describe_instances(Filters=self.instance_filters(host))
             ids = [i["InstanceId"] for r in resp["Reservations"] for i in r["Instances"]]
             if len(ids) != 1:
                 raise KeyError(f"{host}: expected 1 running target, found {len(ids)}")
             self._instances[host] = ids[0]
         return self._instances[host]
+
+    def instance_filters(self, host: str) -> list[dict]:
+        """EC2 filters that can only ever match this executor's own instances."""
+        return [
+            {"Name": "tag:Project", "Values": ["pmims"]},
+            {"Name": "tag:Role", "Values": ["target"]},
+            {"Name": "tag:PmimsHost", "Values": [host]},
+            {"Name": "instance-state-name", "Values": ["running"]},
+        ]
 
     def describe(self, action: str, host: str) -> str:
         commands = self.COMMANDS.get(action)
@@ -193,6 +195,8 @@ class AwsSsmExecutor:
     def run(self, action: str, host: str) -> Result:
         import time
 
+        if action not in self.COMMANDS:
+            return Result(False, f"{action} is not available on {host}")
         try:
             instance = self.instance_id(host)
             sent = self.ssm.send_command(
@@ -218,9 +222,133 @@ class AwsSsmExecutor:
             return Result(False, f"{type(exc).__name__}: {exc}")
 
 
+# ---------------------------------------------------------------------------
+# CLIENS - the real website (docs/CLIENS.md). Its stack runs from /opt/bqs on one EC2
+# instance (Cliens-main/deploy/deploy.sh). These fixed commands are the WHOLE CLIENS
+# allowlist: the database, its volume, the data and the deployed code are never touched.
+# ---------------------------------------------------------------------------
+CLIENS_COMPOSE = "cd /opt/bqs && docker compose --env-file .env -f docker-compose.yml"
+# Free disk space without touching anything in use: images and build cache no container
+# uses (older than a day), and container log files over 100 MB emptied in place (Docker
+# keeps writing to the same file). Reports the space freed.
+CLIENS_CLEAN_DISK_SCRIPT = (
+    "before=$(df --output=avail -k / | tail -1); "
+    "docker image prune -af --filter until=24h >/dev/null; "
+    "docker builder prune -af --filter until=24h >/dev/null; "
+    "find /var/lib/docker/containers -name '*-json.log' -size +100M -exec truncate -s 0 {} +; "
+    "after=$(df --output=avail -k / | tail -1); "
+    'echo "freed_kb=$((after - before))"'
+)
+
+
+class CliensSsmExecutor(AwsSsmExecutor):
+    """CLIENS on AWS: the same SSM mechanism, with CLIENS's own fixed commands.
+
+    * The instance is found by the tag CLIENS's Terraform puts on it
+      (Project=building-quality-score), so a host name can only reach that instance.
+    * No scale-out: the CLIENS API runs one worker by design (its caches and the voice-key
+      failover state live in process memory - Cliens-main/deploy/docker-compose.prod.yml).
+    """
+
+    name = "cliens-ssm"
+    COMMANDS = {
+        "clean_old_logs": [CLIENS_CLEAN_DISK_SCRIPT],
+        "restart_container": [f"{CLIENS_COMPOSE} restart api"],
+        "restart_web": [f"{CLIENS_COMPOSE} restart web"],
+    }
+
+    def instance_filters(self, host: str) -> list[dict]:
+        return [
+            {"Name": "tag:Project", "Values": ["building-quality-score"]},
+            {"Name": "instance-state-name", "Values": ["running"]},
+        ]
+
+
+class CliensLocalDockerExecutor:
+    """The CLIENS local production copy (`npm run prod:up`), used for failure tests.
+
+    Only container restarts: cleaning disk space here would prune images on the owner's
+    own Docker engine, which is shared with other projects, so it is not offered.
+    """
+
+    name = "cliens-local-docker"
+    CONTAINERS = {
+        "restart_container": "cliens-prod-local-api-1",
+        "restart_web": "cliens-prod-local-web-1",
+    }
+
+    def __init__(
+        self,
+        socket_path: str = "/var/run/docker.sock",
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.client = httpx.Client(
+            transport=transport or httpx.HTTPTransport(uds=socket_path),
+            base_url="http://docker",
+            timeout=60,
+        )
+
+    def describe(self, action: str, host: str) -> str:
+        container = self.CONTAINERS.get(action)
+        return f"docker restart -t 10 {container}" if container else "nothing"
+
+    def run(self, action: str, host: str) -> Result:
+        container = self.CONTAINERS.get(action)
+        if container is None:
+            return Result(False, f"{action} is not available on {host}")
+        try:
+            resp = self.client.post(f"/containers/{container}/restart", params={"t": 10})
+        except httpx.HTTPError as exc:
+            return Result(False, f"{type(exc).__name__}: {exc}")
+        return Result(resp.status_code == 204, f"restart -> HTTP {resp.status_code}")
+
+
+class RoutingExecutor:
+    """Sends each host to its own executor, e.g. PMIMS targets via Docker, CLIENS via SSM.
+
+    Hosts without a route use the default executor, so PMIMS behaves exactly as before.
+    """
+
+    def __init__(self, default, routes: dict) -> None:
+        self.default = default
+        self.routes = routes
+        extra = ",".join(f"{host}={ex.name}" for host, ex in sorted(routes.items()))
+        self.name = f"{default.name}+{extra}" if extra else default.name
+
+    def for_host(self, host: str):
+        return self.routes.get(host, self.default)
+
+    def describe(self, action: str, host: str) -> str:
+        return self.for_host(host).describe(action, host)
+
+    def run(self, action: str, host: str) -> Result:
+        return self.for_host(host).run(action, host)
+
+
 def make_executor(kind: str):
     if kind == "local-docker":
         return LocalDockerExecutor()
     if kind == "aws-ssm":
         return AwsSsmExecutor()
+    if kind == "cliens-ssm":
+        return CliensSsmExecutor()
+    if kind == "cliens-local-docker":
+        return CliensLocalDockerExecutor()
     return UnavailableExecutor()
+
+
+def parse_host_executors(spec: str) -> dict[str, str]:
+    """'cliens=cliens-ssm,cliens-local=cliens-local-docker' -> {host: executor kind}."""
+    routes = {}
+    for item in spec.split(","):
+        host, sep, kind = item.strip().partition("=")
+        if sep and host.strip() and kind.strip():
+            routes[host.strip()] = kind.strip()
+    return routes
+
+
+def make_routed_executor(default_kind: str, host_spec: str = ""):
+    """The default executor, plus per-host executors from HOST_EXECUTORS (empty = none)."""
+    routes = {host: make_executor(kind) for host, kind in parse_host_executors(host_spec).items()}
+    default = make_executor(default_kind)
+    return RoutingExecutor(default, routes) if routes else default
