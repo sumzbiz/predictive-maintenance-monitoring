@@ -429,3 +429,27 @@ Owner chose "Mission control" + "one screen, no scrolling" from three proposed l
   side, a risk trace that shrinks first, footnote only when it warns); verified with measured
   element sizes (no panel overflows, page exactly one screen). Tabs ignored address changes -
   fixed. Wording unified: "test" everywhere in the console and the log.
+
+## PMIMS on a real website: CLIENS (2026-12-01/02) - branch feat/cliens-integration
+Owner decisions: CLIENS's AWS deployment, full scope, monitoring on this PC, chaos only on a local
+copy, the limited `pmims` profile (never root), same Slack, local branches only. Details and
+measured results: docs/CLIENS.md.
+### Done
+- CLIENS deployed to AWS from this PC (20 resources, after the plan was shown and approved);
+  backend `/metrics` (463 CLIENS tests green); exporters + localhost-only metrics gateway.
+- PMIMS overlay (`make cliens-up`): SSM tunnel, blackbox probes, CLIENS rules/alerts, per-host
+  remediation executors with a forced dry-run for the live site, Control Room board, Grafana
+  dashboard, `cliens_train.py`, failure tests on the local copy (`--env cliens-local`).
+### Problems met and their root causes
+- The PMIMS model gave the healthy live site a 69 % (later 85 %) failure risk: a model trained
+  on other servers does not transfer. Added `pmims_ml_host_trained` + `ModelNotTrainedForHost`
+  (Alertmanager inhibits the classifier/anomaly alerts for untrained hosts); verified live.
+- A redeploy left the home page 404 for ~1-2 min: `deploy.sh` replaced the folder the running
+  web container bind-mounts. Fixed (empty instead of delete) and verified on the next redeploy;
+  the outside probe now checks the home page too (the readiness check alone stayed 200).
+- `make cliens-up` recreated the remediation service without rebuilding it, so its new code was
+  not live (harmless: global dry-run). The target now always rebuilds; verified afterwards.
+- `terraform fmt -diff` printed the generated tfvars (API keys) into the session: the owner was
+  told and chose to rotate the keys later; `deploy/refresh-api-keys.sh` is ready for that.
+- CLIENS has no fault switch, so its crash is sudden (no build-up): those episodes measure the
+  reactive path and are excluded from classifier training instead of teaching false alarms.

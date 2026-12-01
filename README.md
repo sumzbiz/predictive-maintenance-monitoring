@@ -65,6 +65,19 @@ make destroy                      # ⚠️ ALWAYS after a demo – billing runs 
 CD and retrain run only while AWS is up: `make cd-enable` after `make deploy`; `make destroy`
 switches them off again (`AWS_DEPLOY=false`).
 
+## Watching a real website (CLIENS)
+
+PMIMS also watches the deployed CLIENS website on AWS through one SSM tunnel - no open port,
+12-hour session credentials, the live site always in dry-run until its owner approves fixes.
+Failure tests run only on a local copy of the site. Details and measured results:
+[docs/CLIENS.md](docs/CLIENS.md).
+
+```bash
+make cliens-up        # needs the local stack (make local-up) and the CLIENS deployment
+make cliens-status    # scrape health, signals and predictions for the site
+make cliens-down      # back to plain PMIMS
+```
+
 ## Documentation
 
 | Document | Content |
@@ -75,6 +88,7 @@ switches them off again (`AWS_DEPLOY=false`).
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | operating, troubleshooting, costs, secrets |
 | [docs/DEMO.md](docs/DEMO.md) | 5-minute live demo script |
 | [docs/PLAN.md](docs/PLAN.md) · [docs/PROGRESS.md](docs/PROGRESS.md) | original plan, phase log with problems and root causes |
+| [docs/CLIENS.md](docs/CLIENS.md) | PMIMS on a real website (CLIENS on AWS): SSM tunnel, safety model, measured results |
 
 ## Repository layout
 
