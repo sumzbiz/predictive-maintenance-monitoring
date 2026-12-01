@@ -1,7 +1,7 @@
 """Remediation policy: WHAT may be done, and WHEN it is allowed. No I/O here (unit-tested).
 
 Safety model (defence in depth):
-  1. ALLOWLIST  - only these four actions exist; anything else is refused.
+  1. ALLOWLIST  - only these actions exist; anything else is refused.
   2. POLICY     - the action is chosen from the alert's failure_type by a fixed table, never
                   taken from free text in the alert (annotations are informational only).
   3. KNOWN HOSTS- the host label must be one of the configured hosts; container names and
@@ -21,6 +21,7 @@ ALLOWLIST: dict[str, str] = {
     "clean_old_logs": "delete rotated/archived log files on the data disk (keeps the live log)",
     "restart_container": "restart the application container (clears leaks / hung processes)",
     "scale_out_app": "start one extra replica of the application (max. 1)",
+    "restart_web": "restart the public web server (CLIENS: Caddy) - the API and data untouched",
     "notify_only": "no automatic action; humans are notified",
 }
 
@@ -30,6 +31,8 @@ POLICY: dict[str, str] = {
     "memory_leak": "restart_container",
     "cpu_spike": "scale_out_app",
     "service_crash": "restart_container",
+    # CLIENS: the public site stops answering while the API itself is still up.
+    "web_down": "restart_web",
 }
 
 # Alerts that must never trigger an automatic change.

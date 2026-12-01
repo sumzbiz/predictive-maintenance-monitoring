@@ -78,6 +78,12 @@ DRIFT = Gauge(
     " (> 4 for 30 min = the model was not trained for this host's normal behaviour)",
     ["host", "signal"],
 )
+HOST_TRAINED = Gauge(
+    "pmims_ml_host_trained",
+    "1 if the loaded models were trained on this host's own data, 0 for a host they never saw"
+    " (its failure classifier and anomaly score are not trusted until it is retrained)",
+    ["host"],
+)
 
 
 class ModelStore:
@@ -187,6 +193,9 @@ def predict_hosts(history: pd.DataFrame, bundle: ModelBundle | None) -> dict[str
         probs = {k: float(v) for k, v in probabilities.loc[host].items()}
         results[host]["failure_probability"] = probs
         results[host]["anomaly_score"] = float(anomaly[i])
+        # A host with its own anomaly model was in the training data; others fall back to
+        # the global model and the classifier has never seen their normal behaviour.
+        results[host]["trained_on_host"] = host in bundle.anomaly_models
         likely = max(FAILURE_TYPES, key=lambda t: probs.get(t, 0.0))
         results[host]["most_likely_failure"] = likely
     for host, raw in history.groupby("host"):
@@ -204,6 +213,7 @@ def publish(results: dict[str, dict]) -> None:
             for failure_type, p in r["failure_probability"].items():
                 FAILURE_PROBABILITY.labels(host=host, failure_type=failure_type).set(round(p, 4))
             ANOMALY_SCORE.labels(host=host).set(round(r["anomaly_score"], 4))
+            HOST_TRAINED.labels(host=host).set(1 if r.get("trained_on_host") else 0)
         for signal, score in r.get("drift", {}).get("by_signal", {}).items():
             DRIFT.labels(host=host, signal=signal).set(score)
 

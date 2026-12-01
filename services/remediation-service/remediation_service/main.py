@@ -24,13 +24,20 @@ from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
 from pydantic import BaseModel, Field
 
-from remediation_service.executors import make_executor
+from remediation_service.executors import make_routed_executor
 from remediation_service.policy import ALLOWLIST, Guard, decide
 
 # DRY_RUN is True unless explicitly set to "false": the safe default.
 DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
-EXECUTOR = make_executor(os.getenv("EXECUTOR", "none"))
+# Per-host executors (CLIENS overlay: HOST_EXECUTORS=cliens=cliens-ssm); others use EXECUTOR.
+EXECUTOR = make_routed_executor(os.getenv("EXECUTOR", "none"), os.getenv("HOST_EXECUTORS", ""))
 KNOWN_HOSTS = {h.strip() for h in os.getenv("KNOWN_HOSTS", "target-1,target-2").split(",") if h}
+# Hosts that stay in DRY_RUN whatever DRY_RUN says (the CLIENS overlay puts the real website
+# here until its owner approves live actions), so a PMIMS demo with DRY_RUN=false can never
+# switch on automatic changes to a production site by accident.
+FORCE_DRY_RUN_HOSTS = {
+    h.strip() for h in os.getenv("FORCE_DRY_RUN_HOSTS", "").split(",") if h.strip()
+}
 GUARD = Guard(
     cooldown_s=float(os.getenv("COOLDOWN_SECONDS", "600")),
     max_per_hour=int(os.getenv("MAX_ACTIONS_PER_HOUR", "6")),
@@ -103,7 +110,7 @@ def audit(record: dict) -> dict:
     entry = {
         "ts": round(now, 3),
         "time": dt.datetime.fromtimestamp(now, dt.UTC).isoformat(timespec="seconds"),
-        "dry_run": DRY_RUN,
+        "dry_run": DRY_RUN or record.get("host") in FORCE_DRY_RUN_HOSTS,
         "executor": EXECUTOR.name,
         **record,
     }
@@ -144,7 +151,7 @@ def handle(alert: Alert) -> dict:
 
     GUARD.record(host, decision.action)  # cooldown applies in DRY_RUN too
     operation = EXECUTOR.describe(decision.action, host)
-    if DRY_RUN:
+    if DRY_RUN or host in FORCE_DRY_RUN_HOSTS:
         ACTIONS.labels(decision.action, host, "dry_run").inc()
         return audit({**record, "outcome": "dry_run", "operation": operation})
 
@@ -188,6 +195,7 @@ def health() -> dict:
         "executor": EXECUTOR.name,
         "allowlist": sorted(ALLOWLIST),
         "known_hosts": sorted(KNOWN_HOSTS),
+        "force_dry_run_hosts": sorted(FORCE_DRY_RUN_HOSTS),
     }
 
 

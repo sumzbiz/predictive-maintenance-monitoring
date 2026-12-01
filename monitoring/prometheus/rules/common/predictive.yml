@@ -88,6 +88,23 @@ groups:
           reason: "Predictive alerting is blind while this fires"
           suggested_action: "Check the ml-service container logs and Prometheus reachability"
 
+      - alert: ModelNotTrainedForHost
+        # The models never saw this host's own data (e.g. a newly added website, docs/CLIENS.md).
+        # Its failure classifier and anomaly score are not trusted until the models are
+        # retrained with its data: info only (no message), and Alertmanager uses it to inhibit
+        # FailurePredicted / AnomalyDetected for that host. The trend forecast
+        # (ResourceExhaustionPredicted) needs no training data and is not affected.
+        expr: pmims_ml_host_trained == 0
+        for: 1m   # two evaluations, and still before FailurePredicted's 2 m, so it is inhibited in time
+        labels:
+          severity: info
+          kind: meta
+        annotations:
+          summary: "{{ $labels.host }}: the models were not trained on this host yet"
+          reason: "No host-specific training data; the classifier and anomaly score are inhibited for this host"
+          confidence: "n/a"
+          suggested_action: "notify_only - collect normal data for this host, then retrain"
+
       - alert: ModelDriftDetected
         # The host's normal behaviour is unlike the model's training data (ml_service/drift.py):
         # its predictions are not trustworthy there. 30 min, longer than any fault ramp, so a

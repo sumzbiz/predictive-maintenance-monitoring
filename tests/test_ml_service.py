@@ -18,11 +18,13 @@ def test_prediction_metrics_are_declared():
     main.ANOMALY_SCORE.labels(host="t").set(0.1)
     main.FAILURE_PROBABILITY.labels(host="t", failure_type="disk_fill").set(0.2)
     main.TIME_TO_EXHAUSTION.labels(host="t", resource="disk").set(3)
+    main.HOST_TRAINED.labels(host="t").set(1)
     body = TestClient(main.app).get("/metrics").text
     for name in (
         "pmims_anomaly_score",
         "pmims_failure_probability",
         "pmims_time_to_exhaustion_hours",
+        "pmims_ml_host_trained",
     ):
         assert name in body
 

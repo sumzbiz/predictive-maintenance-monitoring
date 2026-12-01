@@ -234,6 +234,13 @@ def test_bundle_roundtrip_and_online_prediction(trained, tmp_path):
     loaded.reference = None
     old = predict_hosts(window, loaded)
     assert "drift" not in old["h1"] and "failure_probability" in old["h1"]
+    # Hosts in the training data are trusted; a host the models never saw (a new website)
+    # is flagged, so Alertmanager can hold back its classifier/anomaly alerts.
+    assert calm["h1"]["trained_on_host"] is True
+    stranger = window.assign(host=window["host"].replace({"h1": "new-site"}))
+    unseen = predict_hosts(stranger, loaded)
+    assert unseen["new-site"]["trained_on_host"] is False
+    assert unseen["h2"]["trained_on_host"] is True
 
 
 def test_predict_without_model_still_forecasts():
