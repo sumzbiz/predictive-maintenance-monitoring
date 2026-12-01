@@ -64,7 +64,7 @@ function renderInstrument(h) {
   const risk = h.risk == null ? 0 : Math.max(0, Math.min(1, h.risk));
   $(".dial__value", el).style.strokeDasharray = `${(risk * 100).toFixed(1)} 100`;
   $(".dial__pct", el).textContent = pct(h.risk);
-  $(".dial", el).setAttribute("aria-label", `${pct(h.risk)} percent chance of failure in the next 30 minutes`);
+  $(".dial__number", el).setAttribute("aria-label", `${pct(h.risk)} percent chance of failure in the next 30 minutes`);
 
   // countdown: the soonest resource to run out (disk or memory), if within a day
   const cd = $(".countdown", el);
@@ -73,16 +73,16 @@ function renderInstrument(h) {
   cd.className = "countdown";
   if (h.status === "failing") {
     cd.classList.add("countdown--warn");
-    $(".countdown__what", cd).textContent = "Right now";
+    $(".countdown__label", cd).textContent = "Right now";
     $(".countdown__time", cd).textContent = h.reason;
   } else if (options.length) {
     const [what, min] = options[0];
     cd.classList.add(min < 60 ? "countdown--warn" : "countdown--calm");
-    $(".countdown__what", cd).textContent = `${what} full in`;
+    $(".countdown__label", cd).textContent = `${what} full in`;
     $(".countdown__time", cd).textContent = minutesText(min);
   } else {
     cd.classList.add("countdown--calm");
-    $(".countdown__what", cd).textContent = "Forecast";
+    $(".countdown__label", cd).textContent = "Forecast";
     $(".countdown__time", cd).textContent = "Nothing is running out";
   }
 
@@ -416,21 +416,24 @@ async function startDemo(scenario) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scenario, target: selectedTarget }),
     });
-    notice.textContent = `Demo started on ${demoOptions.targets[selectedTarget]}.`;
+    toast(`Demo started on ${demoOptions.targets[selectedTarget]}. The AI should react within a few minutes.`);
     refreshState();
   } catch (err) {
-    notice.textContent = `Could not start the demo: ${err.message}`;
+    toast(`Could not start the demo: ${err.message}`, "error");
   }
 }
 
-$("#stop").addEventListener("click", async () => {
+async function stopDemo() {
   try {
     await getJSON("/api/demo/stop", { method: "POST" });
-    $("#demo-notice").textContent = "Stopping the demo: the fault is being removed.";
+    toast("Stopping the demo: the fault is being removed.", "warn");
+    refreshState();
   } catch (err) {
-    $("#demo-notice").textContent = `Could not stop the demo: ${err.message}`;
+    toast(`Could not stop the demo: ${err.message}`, "error");
   }
-});
+}
+$("#stop").addEventListener("click", stopDemo);
+$("#banner-stop").addEventListener("click", stopDemo);
 
 // ---------- measured results ----------
 function renderResults(r) {
@@ -497,6 +500,242 @@ function renderResults(r) {
   }
 }
 
+// ---------- toasts ----------
+function toast(message, kind = "ok") {
+  const box = $("#toasts");
+  const node = document.createElement("div");
+  node.className = `toast${kind === "ok" ? "" : ` toast--${kind}`}`;
+  node.textContent = message;
+  box.append(node);
+  setTimeout(() => node.remove(), kind === "error" ? 9000 : 5000);
+}
+
+// ---------- display: theme + text size (remembered in this browser only) ----------
+function remember(key, value) {
+  try { localStorage.setItem(key, value); } catch (_) { /* private mode: just not remembered */ }
+}
+
+function syncDisplayControls() {
+  const root = document.documentElement;
+  const day = root.dataset.theme === "day";
+  const theme = $("#theme-toggle");
+  theme.setAttribute("aria-pressed", String(day));
+  $("#theme-label").textContent = day ? "Night theme" : "Day theme";
+  theme.title = day ? "Switch to the dark theme" : "Switch to the light theme (better on projectors)";
+  $("#size-toggle").setAttribute("aria-pressed", String(root.dataset.size === "large"));
+}
+
+function setupDisplay() {
+  const root = document.documentElement;
+  $("#theme-toggle").addEventListener("click", () => {
+    root.dataset.theme = root.dataset.theme === "day" ? "night" : "day";
+    remember("pmims-theme", root.dataset.theme);
+    syncDisplayControls();
+  });
+  $("#size-toggle").addEventListener("click", () => {
+    if (root.dataset.size === "large") delete root.dataset.size;
+    else root.dataset.size = "large";
+    remember("pmims-size", root.dataset.size || "");
+    syncDisplayControls();
+    if (tour.open) placeTour();
+  });
+  syncDisplayControls();
+}
+
+// ---------- live indicator ----------
+let lastUpdate = 0;
+let failures = 0;
+function renderLive() {
+  const live = $("#live");
+  const age = lastUpdate ? (Date.now() - lastUpdate) / 1000 : Infinity;
+  if (age < 10) {
+    live.dataset.state = "ok";
+    $("#live-text").textContent = age < 2 ? "Live" : `Live, updated ${Math.round(age)} s ago`;
+  } else if (age < 60) {
+    live.dataset.state = "stale";
+    $("#live-text").textContent = "Reconnecting";
+  } else {
+    live.dataset.state = "offline";
+    $("#live-text").textContent = lastUpdate ? "Offline" : "Connecting";
+  }
+}
+
+// ---------- "?" explanations: one shared popover ----------
+let openTip = null;
+function closeTip() {
+  if (!openTip) return;
+  openTip.button.setAttribute("aria-expanded", "false");
+  openTip.pop.remove();
+  openTip = null;
+}
+
+function showTip(button) {
+  closeTip();
+  const pop = document.createElement("div");
+  pop.className = "tip-pop";
+  pop.id = "tip-pop";
+  pop.setAttribute("role", "tooltip");
+  pop.textContent = button.dataset.tip;
+  document.body.append(pop);
+  const r = button.getBoundingClientRect();
+  const width = pop.offsetWidth;
+  const left = Math.min(Math.max(12, r.left + r.width / 2 - width / 2), window.innerWidth - width - 12);
+  pop.style.left = `${left + window.scrollX}px`;
+  pop.style.top = `${r.bottom + window.scrollY + 8}px`;
+  button.setAttribute("aria-expanded", "true");
+  button.setAttribute("aria-describedby", "tip-pop");
+  openTip = { button, pop };
+}
+
+function setupTips() {
+  document.addEventListener("click", (e) => {
+    const button = e.target.closest(".tip");
+    if (button) {
+      e.stopPropagation();
+      if (openTip && openTip.button === button) closeTip();
+      else showTip(button);
+    } else if (!e.target.closest(".tip-pop")) {
+      closeTip();
+    }
+  });
+  window.addEventListener("resize", closeTip);
+}
+
+// ---------- section navigation ----------
+function syncSectionLinks() {
+  for (const a of document.querySelectorAll("#section-links a")) {
+    const target = document.getElementById(a.dataset.section);
+    a.hidden = !target || target.hidden;
+  }
+}
+
+function setupSections() {
+  const links = [...document.querySelectorAll("#section-links a")];
+  const seen = new Map();
+  const observer = new IntersectionObserver((entries) => {
+    for (const e of entries) seen.set(e.target.id, e.isIntersecting ? e.intersectionRatio : 0);
+    let best = null;
+    for (const a of links) {
+      const ratio = seen.get(a.dataset.section) || 0;
+      if (ratio > 0 && (best === null || ratio > best.ratio)) best = { a, ratio };
+    }
+    for (const a of links) a.setAttribute("aria-current", String(best !== null && a === best.a));
+  }, { threshold: [0, 0.2, 0.4, 0.6, 0.8, 1] });
+  for (const a of links) {
+    const target = document.getElementById(a.dataset.section);
+    if (target) observer.observe(target);
+  }
+}
+
+// ---------- guided tour ----------
+const TOUR = [
+  { target: "#servers", title: "Two servers, two instruments",
+    text: "Each server runs a web app. The dial is the AI's chance that the server fails in the next 30 minutes: green means fine, amber means a warning, red means it has failed." },
+  { target: "#incident", title: "The latest incident, as a story",
+    text: "When the problem began, when the AI warned, when the fix ran and how it ended, with the time between each step. The red note says what an old-style alarm would have done." },
+  { target: "#how", title: "How it works",
+    text: "Five steps from measuring to fixing. The highlighted step shows where the system is right now." },
+  { target: "#tryit", title: "Try it yourself",
+    text: "Pick a server and a problem. It builds up slowly, like a real incident, and the AI should warn within a few minutes. Stop removes it at any time." },
+  { target: "#history", title: "Earlier incidents",
+    text: "Every recorded incident. The last two columns are the point of the project: the AI warns before the failure, the old alarm rings after it." },
+  { target: "#results", title: "The measured results",
+    text: "On real cloud servers the AI warned before 12 of 12 failures, about 12 minutes early. Old-style alarms only went off after the failure." },
+];
+const tour = { open: false, steps: [], index: 0, returnFocus: null };
+
+function tourSteps() {
+  return TOUR.filter((s) => {
+    const el = $(s.target);
+    return el && !el.hidden && el.offsetParent !== null;
+  });
+}
+
+function placeTour() {
+  const step = tour.steps[tour.index];
+  const el = $(step.target);
+  const r = el.getBoundingClientRect();
+  const pad = 10;
+  const spot = $("#tour-spot");
+  spot.style.top = `${r.top - pad}px`;
+  spot.style.left = `${r.left - pad}px`;
+  spot.style.width = `${r.width + pad * 2}px`;
+  spot.style.height = `${Math.min(r.height, window.innerHeight * 0.7) + pad * 2}px`;
+  // The card goes below the highlight, else above it; if neither fits (a tall section) it
+  // sits in the bottom-right corner, where it covers the least of what is being explained.
+  const card = $("#tour-card");
+  const cardH = card.offsetHeight || 200;
+  const cardW = card.offsetWidth || 420;
+  const spotBottom = r.top + Math.min(r.height, window.innerHeight * 0.7) + pad;
+  let top;
+  let left = Math.max(12, Math.min(r.left, window.innerWidth - cardW - 12));
+  if (spotBottom + 14 + cardH < window.innerHeight - 12) top = spotBottom + 14;
+  else if (r.top - pad - 14 - cardH > 12) top = r.top - pad - 14 - cardH;
+  else {
+    top = window.innerHeight - cardH - 16;
+    // the corner on the other side from the highlighted area
+    const centre = r.left + r.width / 2;
+    left = centre > window.innerWidth * 0.6 ? 16 : window.innerWidth - cardW - 16;
+  }
+  card.style.top = `${Math.max(12, top)}px`;
+  card.style.left = `${Math.max(12, left)}px`;
+}
+
+function showTourStep(i) {
+  tour.index = i;
+  const step = tour.steps[i];
+  $("#tour-step").textContent = `Step ${i + 1} of ${tour.steps.length}`;
+  $("#tour-title").textContent = step.title;
+  $("#tour-text").textContent = step.text;
+  $("#tour-back").disabled = i === 0;
+  $("#tour-next").textContent = i === tour.steps.length - 1 ? "Done" : "Next";
+  const el = $(step.target);
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  setTimeout(placeTour, reduce ? 0 : 450);
+  $("#tour-next").focus();
+}
+
+function openTour() {
+  closeTip();
+  tour.steps = tourSteps();
+  if (!tour.steps.length) return;
+  tour.open = true;
+  tour.returnFocus = document.activeElement;
+  $("#tour").hidden = false;
+  showTourStep(0);
+}
+
+function closeTour() {
+  tour.open = false;
+  $("#tour").hidden = true;
+  if (tour.returnFocus) tour.returnFocus.focus();
+}
+
+function setupTour() {
+  $("#tour-start").addEventListener("click", openTour);
+  $("#tour-close").addEventListener("click", closeTour);
+  $("#tour-back").addEventListener("click", () => tour.index > 0 && showTourStep(tour.index - 1));
+  $("#tour-next").addEventListener("click", () => {
+    if (tour.index < tour.steps.length - 1) showTourStep(tour.index + 1);
+    else closeTour();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { closeTip(); if (tour.open) closeTour(); }
+    if (!tour.open) return;
+    if (e.key === "ArrowRight") $("#tour-next").click();
+    if (e.key === "ArrowLeft") $("#tour-back").click();
+    if (e.key === "Tab") { // keep focus inside the tour card
+      const buttons = [...document.querySelectorAll("#tour-card button:not(:disabled)")];
+      const i = buttons.indexOf(document.activeElement);
+      e.preventDefault();
+      buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+    }
+  });
+  window.addEventListener("resize", () => tour.open && placeTour());
+  window.addEventListener("scroll", () => tour.open && placeTour(), { passive: true });
+}
+
 // ---------- polling ----------
 async function refreshState() {
   try {
@@ -510,11 +749,18 @@ async function refreshState() {
     renderEvents(s.events);
     refreshModel(s.model.version, s.model.source);
     renderDemo(s.demo);
+    syncSectionLinks();
+    lastUpdate = Date.now();
+    failures = 0;
     $("#updated").textContent = `Live: updated ${clock(s.time)}`;
   } catch (err) {
-    $("#verdict").dataset.status = "unknown";
-    $("#verdict-text").textContent = "Cannot reach the Control Room service";
+    failures += 1;
+    if (failures >= 3) {
+      $("#verdict").dataset.status = "unknown";
+      $("#verdict-text").textContent = "Cannot reach the Control Room service";
+    }
   }
+  renderLive();
 }
 
 async function refreshHistory() {
@@ -525,6 +771,11 @@ async function refreshHistory() {
 }
 
 async function init() {
+  setupDisplay();
+  setupTips();
+  setupTour();
+  setupSections();
+  setInterval(renderLive, 1000);
   try { buildDemoControls(await getJSON("/api/demo/options")); } catch (_) { /* shown via notice */ }
   try { renderResults(await getJSON("/api/results")); } catch (_) { /* section stays empty */ }
   await refreshHistory();

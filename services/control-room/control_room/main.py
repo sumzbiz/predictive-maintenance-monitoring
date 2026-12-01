@@ -345,6 +345,17 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="PMIMS Control Room", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def always_fresh_page(request, call_next):
+    """The page and its files must never come from a stale browser cache: after an update a
+    viewer would otherwise get the new HTML with the old stylesheet (seen in testing).
+    `no-cache` = the browser may keep a copy but must check it with the server first."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 class DemoRequest(BaseModel):
     scenario: str
     target: str

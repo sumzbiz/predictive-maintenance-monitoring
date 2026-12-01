@@ -7,6 +7,10 @@ Prepare 15 minutes before; the fault ramps over ~6 minutes during the talk.
 
 One page, no login, no terminal during the talk: <http://localhost:8090>.
 
+Before the talk: on a projector switch to **Day theme** (and **Large text** for a big room) in
+the top-right corner - the choice is remembered in that browser. **Show me around** gives a
+6-step guided tour of the page; every "?" explains one element in a sentence.
+
 | Time | Do | Say |
 |---|---|---|
 | 0:00 | Show the two server instruments | "Two servers run a web app. The dial is the AI's chance of failure in the next 30 minutes – both are low and green." |

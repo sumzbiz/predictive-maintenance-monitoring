@@ -34,7 +34,8 @@ Open the **Control Room** at <http://localhost:8090>: one page in plain English 
 servers' chance of failure, a "disk full in N minutes" forecast, the story of the latest
 incident (fault start → AI warning → auto-fix → outcome, compared with the old-style alarm),
 a live feed, buttons to start a demo failure, what the AI pays attention to, and the measured
-results. No login.
+results. No login. Day / Night theme, large text for projectors, and a guided tour
+("Show me around").
 
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
 **PMIMS - Predictions & Remediation**.

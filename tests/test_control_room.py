@@ -269,6 +269,10 @@ def test_api_serves_page_results_and_rejects_bad_demo(monkeypatch):
         page = client.get("/")
         assert page.status_code == 200 and "PMIMS Control Room" in page.text
         assert client.get("/static/app.js").status_code == 200
+        # never a stale page/stylesheet from the browser cache after an update
+        assert page.headers["cache-control"] == "no-cache"
+        assert client.get("/static/style.css").headers["cache-control"] == "no-cache"
+        assert "cache-control" not in client.get("/api/health").headers
         results = client.get("/api/results").json()
         assert results["headline"]["predicted"] == "12 / 12"
         assert client.get("/api/state").json() == {"ready": False}
