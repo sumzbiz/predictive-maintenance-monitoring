@@ -32,10 +32,15 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "services" / "ml-service"))
 
 import train  # noqa: E402 - services/ml-service/train.py (promotion rule, MLflow logging)
-from ml_service import training  # noqa: E402
+from ml_service import evaluation, training  # noqa: E402
 from ml_service.labels import load_episodes  # noqa: E402
 
-GROUPS = {"pmims": ("target-1", "target-2"), "cliens": ("cliens", "cliens-local")}
+GROUPS = {
+    "pmims": ("target-1", "target-2"),
+    "cliens": ("cliens", "cliens-local"),
+    "live": ("cliens",),  # the real site: normal data only, so only false alarms can happen
+    "copy": ("cliens-local",),  # the local copy with the failure tests
+}
 # CLIENS has no fault switch, so its service crash is SUDDEN: minutes of normal data, then the
 # API stops. Labelling those minutes "a crash is coming" would teach the classifier that normal
 # data predicts a crash (= false alarms). These episodes measure the reactive path (detection,
@@ -54,15 +59,34 @@ def load_all(raw_dirs: list[Path]) -> pd.DataFrame:
     return df.drop_duplicates(["timestamp", "host"]).sort_values(["host", "timestamp"])
 
 
+def normal_only_metrics(frame, oof, cfg, excluded) -> dict[str, float]:
+    """Hosts with normal data only (the live site): false alarms are all that can happen."""
+    condition = pd.Series(False, index=frame.index)
+    condition.loc[oof.index] = oof["any"] >= cfg.threshold
+    onsets = evaluation.alert_onsets(frame, condition, cfg.alert_for_s)
+    false_count, normal_hours = evaluation.false_alarms(onsets, frame, excluded)
+    firing = evaluation.firing_mask(frame, condition, cfg.alert_for_s)
+    noise_min, healthy_h = evaluation.healthy_alert_minutes(frame, firing, excluded)
+    scored = oof[frame.loc[oof.index, "usable"].to_numpy()]
+    return {
+        "false_alarm_rate": float((scored["any"] >= cfg.threshold).mean()) if len(scored) else 0.0,
+        "ml_false_alarms": float(false_count),
+        "normal_hours": normal_hours,
+        "ml_false_alarms_per_hour": false_count / normal_hours if normal_hours else 0.0,
+        "ml_alert_min_while_healthy_per_hour": noise_min / healthy_h if healthy_h else 0.0,
+    }
+
+
 def evaluate_group(frame, oof, episodes, cfg, excluded, hosts) -> dict[str, float]:
     sub = frame[frame["host"].isin(hosts)]
     if sub.empty:
         return {}
     sub_oof = oof[oof.index.isin(sub.index)]
     mine = [e for e in episodes if e.host in hosts]
-    metrics, _ = training.evaluate(
-        sub, sub_oof, mine, cfg, [e for e in excluded if e.host in hosts]
-    )
+    theirs = [e for e in excluded if e.host in hosts]
+    if not mine:
+        return normal_only_metrics(sub, sub_oof, cfg, theirs)
+    metrics, _ = training.evaluate(sub, sub_oof, mine, cfg, theirs)
     return metrics
 
 
@@ -99,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         for name, members in GROUPS.items()
     }
 
-    print(f"\n{'metric':40} {'all':>9} {'pmims':>9} {'cliens':>9}")
+    print(f"\n{'metric':40} {'all':>9}" + "".join(f" {g:>9}" for g in GROUPS))
     for key in SHOWN:
         cells = [overall.get(key)] + [by_group[g].get(key) for g in GROUPS]
         print(f"{key:40} " + " ".join("        -" if v is None else f"{v:9.3f}" for v in cells))
