@@ -5,7 +5,7 @@ import signal
 from pathlib import Path
 
 import pytest
-from control_room import demo, story
+from control_room import demo, incident, model_card, story
 from control_room.demo import DemoError, DemoRunner
 
 HEALTHY = {"cpu": 0.1, "memory": 0.15, "disk": 0.01, "app_up": 1, "risk": 0.1}
@@ -88,6 +88,15 @@ def test_feed_story_failure_and_recovery_is_told_honestly():
     assert feed[0] == "Server 1 has recovered and is healthy again"  # not "prevented"
 
 
+def test_feed_ignores_risk_blips_without_an_alert():
+    log = story.EventLog()
+    log.update(hosts(), [], [], now=0)
+    log.update(hosts("at_risk", "Risk is rising"), [], [], now=10)  # risk > 50 %, no alert yet
+    log.update(hosts(), [], [], now=20)
+    log.update(hosts(), [], [], now=200)
+    assert texts(log) == []  # nothing worth telling a viewer
+
+
 def test_feed_hides_bookkeeping_and_old_history():
     log = story.EventLog()
     now = 100_000
@@ -108,6 +117,97 @@ def test_pipeline_stage():
     assert story.pipeline_stage(h, [alert()], [], now=100) == 4
     assert story.pipeline_stage(h, [alert()], [{"ts": 90}], now=100) == 5
     assert story.pipeline_stage(h, [], [{"ts": 0}], now=1000) == 2  # old fixes do not count
+
+
+# ---------------------------------------------------------------- latest incident
+def write_events(path, *events):
+    path.write_text("".join(json.dumps(e) + "\n" for e in events) + "{broken line\n")
+
+
+def test_incident_reads_label_files_and_picks_the_newest(tmp_path):
+    base = {"scenario": "disk_fill", "host": "target-1"}
+    write_events(
+        tmp_path / "e2e_events.jsonl",
+        {**base, "event": "start", "episode_id": "a", "ts": 100, "ramp_seconds": 900},
+        {**base, "event": "stop", "episode_id": "a", "ts": 1000, "failure_reached": False},
+    )
+    write_events(
+        tmp_path / "demo_events.jsonl",
+        {**base, "event": "start", "episode_id": "b", "ts": 5000, "ramp_seconds": 600},
+    )
+    episodes = incident.read_episodes(tmp_path)
+    newest = incident.latest(episodes)
+    assert newest["episode_id"] == "b" and newest["source"] == "a demo button"
+    old = next(e for e in episodes if e["episode_id"] == "a")
+    assert old["source"] == "an end-to-end test" and old["failure_reached"] is False
+
+
+EP = {"episode_id": "e", "scenario": "disk_fill", "host": "target-1", "start": 1000.0}
+
+
+def test_incident_prevented_only_with_a_real_fix():
+    ep = {**EP, "stop": 2350.0, "recovered": 2351.0}
+    fix = {"ts": 1234, "host": "target-1", "outcome": "success", "status": "firing"}
+    s = incident.summarise(ep, warned_at=1202.0, actions=[fix], now=3000)
+    assert s["outcome"] == "prevented" and s["headline"] == "Failure prevented"
+    assert "3.4 minutes after the problem began" in s["detail"]
+    assert "32 seconds later" in s["detail"] and "the disk never got full" in s["detail"]
+    assert [m["key"] for m in s["milestones"]] == ["start", "warning", "fix", "end"]
+    # the same run in safe test mode: no claim of prevention
+    dry = incident.summarise(ep, 1202.0, [{**fix, "outcome": "dry_run"}], now=3000)
+    assert dry["outcome"] == "no_failure" and "test mode" in dry["milestones"][2]["label"]
+
+
+def test_incident_failure_outcomes_and_running():
+    failed = {**EP, "failure": 1900.0, "recovered": 2000.0}
+    s = incident.summarise(failed, warned_at=1180.0, actions=[], now=3000)
+    assert s["outcome"] == "failed_warned" and "12.0 minutes before the failure" in s["detail"]
+    assert s["lead_s"] == 720 and s["classic"] == "The old-style alarm never rang."
+    rang = incident.summarise(failed, 1180.0, [], now=3000, classic_at=1960.0)
+    assert rang["classic"] == "The old-style alarm rang only 60 seconds after the failure."
+    assert "classic" in [m["key"] for m in rang["milestones"]]
+    late = incident.summarise(failed, warned_at=2100.0, actions=[], now=3000)  # after: not early
+    assert late["outcome"] == "failed" and all(m["key"] != "warning" for m in late["milestones"])
+    assert incident.summarise(EP, None, [], now=1300)["outcome"] == "running"
+    warned_running = incident.summarise(EP, 1200.0, [], now=1300)["detail"]
+    assert warned_running.endswith("still building up.") and "should warn" not in warned_running
+    assert incident.summarise(EP, None, [], now=1000 + 3 * 3600)["outcome"] == "unknown"
+
+
+def test_recent_fix_for_the_server_card():
+    from control_room import main
+
+    acts = [
+        {"ts": 900, "host": "target-1", "action": "clean_old_logs", "outcome": "success"},
+        {"ts": 950, "host": "target-1", "action": "x", "outcome": "skipped"},
+        {"ts": 960, "host": "target-1", "action": "x", "outcome": "success", "status": "resolved"},
+    ]
+    fix = main.recent_fix(acts, "target-1", now=1000)
+    assert fix["live"] and fix["text"].startswith("deleted old log files")
+    assert main.recent_fix(acts, "target-1", now=900 + 901) is None  # older than 15 min
+    assert main.recent_fix(acts, "target-2", now=1000) is None
+
+
+# ---------------------------------------------------------------- inside the AI
+def test_model_card_reads_the_report_of_the_running_model(tmp_path):
+    folder = tmp_path / "20261130-182045"
+    folder.mkdir()
+    metrics = {"ml_episodes": 8.0, "ml_detection_rate": 1.0, "normal_hours": 2.46, "f1": 0.96,
+               "ml_lead_time_median_min": 13.35, "type_accuracy": 0.965}  # fmt: skip
+    (folder / "metrics.json").write_text(json.dumps(metrics))
+    (folder / "feature_importances.csv").write_text(
+        "feature,importance\ndisk_slope_5m,0.05\nmemory,0.10\nmemory_drop_15m,0.02\n"
+    )
+    card = model_card.build("20261130-182045", tmp_path)
+    assert card["trained"] == "30 Nov 2026, 18:20 UTC"
+    assert [f["value"] for f in card["facts"]][:3] == ["8 failures", "8 / 8", "13.3 min"]
+    assert card["features"][0] == {"name": "memory", "plain": "Memory use right now", "weight": 1.0}
+    assert card["features"][1]["plain"] == "How fast the disk use is changing, last 5 minutes"
+    assert model_card.plain_feature("memory_drop_15m").startswith("How far the memory use")
+    # only real report folders: no paths, no missing reports
+    assert model_card.build("../secrets", tmp_path) is None
+    assert model_card.build("20990101-000000", tmp_path) is None
+    assert model_card.build(None, tmp_path) is None
 
 
 # ---------------------------------------------------------------- demo safety

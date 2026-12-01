@@ -104,6 +104,17 @@ function renderInstrument(h) {
     g.classList.toggle("gauge--critical", v != null && v >= 0.95);
   }
 
+  const chip = $(".fixchip", el);
+  chip.hidden = !h.last_fix;
+  if (h.last_fix) {
+    const ago = Math.max(0, Math.round((Date.now() / 1000 - h.last_fix.ts) / 60));
+    const when = ago < 1 ? "just now" : `${ago} min ago`;
+    chip.classList.toggle("fixchip--test", !h.last_fix.live);
+    $(".fixchip__text", chip).textContent = h.last_fix.live
+      ? `Auto-fix ${when}: ${h.last_fix.text}`
+      : `Auto-fix ${when} (test mode, nothing changed): would have ${h.last_fix.text}`;
+  }
+
   const app = h.app_up === 1 ? `answering ${h.req_rate != null ? h.req_rate.toFixed(1) : "?"} requests/s` : "not answering";
   const fits = h.drift == null ? "" : (h.drift > 4
     ? " The AI was not trained for data like this server's - its warnings are paused here."
@@ -178,8 +189,172 @@ function renderEvents(events) {
   }
 }
 
+function spanText(seconds) {
+  const s = Math.max(0, seconds);
+  if (s < 90) return `${Math.round(s)} s`;
+  return `${(s / 60).toFixed(1)} min`;
+}
+
+function renderIncident(inc, now) {
+  const box = $("#incident");
+  box.hidden = !inc;
+  if (!inc) return;
+  box.dataset.outcome = inc.outcome;
+  $("#incident-headline").textContent = inc.headline;
+  $("#incident-detail").textContent = inc.detail;
+  $("#incident-classic").textContent = inc.classic || "";
+  const server = inc.host === "target-1" ? "Server 1" : inc.host === "target-2" ? "Server 2" : inc.host;
+  const day = new Date(inc.start * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
+  $("#incident-meta").textContent = `${server}, started by ${inc.source}, ${day} at ${clock(inc.start)}`;
+
+  const marks = [...inc.milestones];
+  if (inc.running) marks.push({ key: "pending", label: "Watching...", ts: now });
+  const track = $("#incident-track");
+  track.replaceChildren();
+  marks.forEach((m, i) => {
+    const li = document.createElement("li");
+    li.className = `mark mark--${m.key}`;
+    const dot = document.createElement("span");
+    dot.className = "mark__dot";
+    dot.setAttribute("aria-hidden", "true");
+    li.append(dot);
+    if (i > 0 && m.key !== "pending") {
+      const gap = document.createElement("span");
+      gap.className = "mark__gap";
+      gap.textContent = `+${spanText(m.ts - marks[i - 1].ts)}`;
+      li.append(gap);
+    }
+    const label = document.createElement("span");
+    label.className = "mark__label";
+    label.textContent = m.label;
+    const time = document.createElement("span");
+    time.className = "mark__time";
+    time.textContent = m.key === "pending" ? "now" : clock(m.ts);
+    li.append(label, time);
+    track.append(li);
+  });
+}
+
+const OUTCOME_WORDS = {
+  prevented: "Failure prevented",
+  failed_warned: "Failed, warned in advance",
+  failed: "Failed, no warning",
+  no_failure: "No failure",
+  running: "In progress",
+  unknown: "Record incomplete",
+};
+const PROBLEM_WORDS = {
+  disk_fill: "Disk filling up", memory_leak: "Memory leak", cpu_spike: "CPU overload", service_crash: "App crash",
+};
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  if (cls) {
+    const span = document.createElement("span");
+    span.className = cls;
+    span.textContent = text;
+    td.append(span);
+  } else {
+    td.textContent = text;
+  }
+  return td;
+}
+
+function renderHistory(list) {
+  const box = $("#history");
+  box.hidden = !list || list.length === 0;
+  if (box.hidden) return;
+  const body = $("#history-rows");
+  body.replaceChildren();
+  for (const inc of list) {
+    const tr = document.createElement("tr");
+    const when = new Date(inc.start * 1000).toLocaleString([], {
+      day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    });
+    const server = inc.host === "target-1" ? "Server 1" : inc.host === "target-2" ? "Server 2" : inc.host;
+    let warning = "none";
+    if (inc.lead_s != null) warning = `${spanText(inc.lead_s)} before the failure`;
+    else if (inc.warned_after_s != null) warning = `${spanText(inc.warned_after_s)} after the start`;
+    const classic = inc.milestones.find((m) => m.key === "classic");
+    const failure = inc.milestones.find((m) => m.key === "failure");
+    let old = "never rang";
+    if (classic && failure) old = `${spanText(classic.ts - failure.ts)} after the failure`;
+    else if (classic) old = "rang";
+    tr.append(
+      cell(when),
+      cell(server),
+      cell(PROBLEM_WORDS[inc.scenario] || inc.scenario),
+      cell(OUTCOME_WORDS[inc.outcome] || inc.outcome, `badge badge--${inc.outcome}`),
+      cell(warning),
+      cell(old),
+    );
+    body.append(tr);
+  }
+}
+
+let modelVersion = null;
+async function refreshModel(version, source) {
+  if (!version || version === modelVersion) return;
+  modelVersion = version;
+  try {
+    const { card } = await getJSON("/api/model");
+    const box = $("#brain");
+    box.hidden = !card;
+    if (!card) return;
+    const registry = (source || "").split("/").pop();
+    const name = registry && registry !== source ? `version ${registry}` : `run ${card.version}`;
+    $("#brain-intro").textContent =
+      `The AI running now is ${name}, trained on ${card.trained} (run ${card.version}). ` +
+      "It learnt from failures we caused on purpose, then was tested on recordings it had never seen.";
+    const facts = $("#brain-facts");
+    facts.replaceChildren();
+    for (const f of card.facts) {
+      const row = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.textContent = f.value;
+      const dd = document.createElement("dd");
+      dd.textContent = f.label;
+      row.append(dt, dd);
+      facts.append(row);
+    }
+    const list = $("#brain-features");
+    list.replaceChildren();
+    for (const f of card.features) {
+      const li = document.createElement("li");
+      li.className = "signal";
+      const name = document.createElement("span");
+      name.textContent = f.plain;
+      name.title = f.name;
+      const bar = document.createElement("span");
+      bar.className = "signal__bar";
+      const fill = document.createElement("span");
+      fill.style.width = `${Math.round(f.weight * 100)}%`;
+      bar.append(fill);
+      li.append(name, bar);
+      list.append(li);
+    }
+    $("#brain-src").textContent = `Source: ${card.source}`;
+  } catch (_) {
+    modelVersion = null; // try again on the next refresh
+  }
+}
+
+function renderBanner(demo) {
+  const banner = $("#demo-banner");
+  const running = Boolean(demo && demo.running);
+  banner.hidden = !running;
+  if (!running) return;
+  const server = demoOptions ? demoOptions.targets[demo.target] : demo.target;
+  const minutes = Math.floor(demo.elapsed_s / 60);
+  $("#banner-text").textContent =
+    `Demo running: ${demo.title.toLowerCase()} on ${server}, minute ${minutes} of ${demo.ramp_minutes}. ` +
+    `Watch ${server}'s dial.`;
+  $("#banner-bar").style.width = `${Math.round((demo.progress || 0) * 100)}%`;
+}
+
 function renderDemo(demo) {
   const running = Boolean(demo && demo.running);
+  renderBanner(demo);
   $("#running").hidden = !running;
   for (const b of document.querySelectorAll(".scenario")) b.disabled = running || !demo.enabled;
   if (running) {
@@ -330,7 +505,10 @@ async function refreshState() {
     renderHeader(s);
     for (const h of s.hosts) renderInstrument(h);
     renderSteps(s.stage);
+    renderIncident(s.incident, s.time);
+    renderHistory(s.history);
     renderEvents(s.events);
+    refreshModel(s.model.version, s.model.source);
     renderDemo(s.demo);
     $("#updated").textContent = `Live: updated ${clock(s.time)}`;
   } catch (err) {

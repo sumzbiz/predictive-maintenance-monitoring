@@ -28,9 +28,26 @@
     </div>
   </header>
 
+  <div class="banner" id="demo-banner" hidden role="status">
+    <span class="banner__icon" aria-hidden="true">🧪</span>
+    <span class="banner__text" id="banner-text"></span>
+    <span class="banner__bar" aria-hidden="true"><span id="banner-bar"></span></span>
+  </div>
+
   <main>
     <section class="servers" id="servers" aria-label="Servers">
       <!-- one instrument per server, filled in by app.js from the template below -->
+    </section>
+
+    <section class="incident" id="incident" data-outcome="running" hidden aria-labelledby="incident-title">
+      <div class="incident__verdict">
+        <h2 class="section-title" id="incident-title">Latest incident</h2>
+        <p class="incident__headline" id="incident-headline"></p>
+        <p class="incident__detail" id="incident-detail"></p>
+        <p class="incident__classic" id="incident-classic"></p>
+        <p class="incident__meta" id="incident-meta"></p>
+      </div>
+      <ol class="track" id="incident-track" aria-label="What happened, in order"></ol>
     </section>
 
     <section class="flow" aria-labelledby="flow-title">
@@ -68,6 +85,29 @@
       </section>
     </div>
 
+    <section class="history" id="history" hidden aria-labelledby="history-title">
+      <h2 class="section-title" id="history-title">Earlier incidents</h2>
+      <table class="history__table">
+        <thead>
+          <tr><th scope="col">When</th><th scope="col">Server</th><th scope="col">Problem</th><th scope="col">Outcome</th><th scope="col">AI warning</th><th scope="col">Old-style alarm</th></tr>
+        </thead>
+        <tbody id="history-rows"></tbody>
+      </table>
+    </section>
+
+    <section class="brain" id="brain" hidden aria-labelledby="brain-title">
+      <h2 class="section-title" id="brain-title">Inside the AI</h2>
+      <p class="brain__intro" id="brain-intro"></p>
+      <div class="brain__grid">
+        <dl class="brain__facts" id="brain-facts"></dl>
+        <figure class="brain__signals">
+          <figcaption>What it pays most attention to</figcaption>
+          <ol id="brain-features"></ol>
+        </figure>
+      </div>
+      <p class="brain__src" id="brain-src"></p>
+    </section>
+
     <section class="results" aria-labelledby="results-title">
       <h2 class="section-title" id="results-title">Measured results</h2>
       <p class="results__lead" id="results-lead"></p>
@@ -95,6 +135,7 @@
         <p class="instrument__status"><span class="light" aria-hidden="true"></span><span class="instrument__word"></span></p>
       </header>
       <p class="instrument__reason"></p>
+      <p class="fixchip" hidden><span aria-hidden="true">🛠️</span> <span class="fixchip__text"></span></p>
       <div class="instrument__body">
         <div class="dial" role="img">
           <svg viewBox="0 0 200 170" aria-hidden="true">

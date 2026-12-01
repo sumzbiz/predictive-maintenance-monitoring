@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from control_room import story
+from control_room import incident, model_card, story
 from control_room.demo import SCENARIOS, TARGETS, DemoError, DemoRunner
 
 PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://prometheus:9090")
@@ -63,6 +63,7 @@ HISTORY = {  # small charts on the server cards: last 30 minutes
     "cpu": "pmims:cpu_utilisation:ratio",
 }
 SHOW_FORECAST_BELOW_H = 24  # "full in ..." is only shown when it is within a day
+HISTORY_INCIDENTS = 6  # latest incident + 5 earlier ones
 
 
 def normalise_alerts(raw: list[dict]) -> list[dict]:
@@ -116,6 +117,9 @@ class Collector:
         self.sources: dict[str, bool] = {}
         self._demo_announced_end = True
         self._last_history = 0.0
+        self.incidents: list[dict] = []
+        self._incident_cache: dict[str, dict] = {}
+        self._last_incident = 0.0
 
     async def _get(self, client: httpx.AsyncClient, source: str, url: str, **params):
         try:
@@ -163,7 +167,7 @@ class Collector:
             self._get(client, "ml", f"{ML_URL}/predictions"),
             self._get(client, "ml", f"{ML_URL}/health"),
             self._get(client, "remediation", f"{REMEDIATION_URL}/health"),
-            self._get(client, "remediation", f"{REMEDIATION_URL}/actions", limit=50),
+            self._get(client, "remediation", f"{REMEDIATION_URL}/actions", limit=200),
         )
         alerts = normalise_alerts((alerts_body or {}).get("data", {}).get("alerts", []))
         predictions = predictions or {}
@@ -176,6 +180,7 @@ class Collector:
             m["status"], m["reason"] = story.host_status(m, mine)
             m["name"] = story.host_name(host)
             m["id"] = host
+            m["last_fix"] = recent_fix(actions, host, now)
             hosts[host] = m
 
         self._track_demo(now)
@@ -186,6 +191,10 @@ class Collector:
             series = await asyncio.gather(*(self._range(client, HISTORY[n], now) for n in names))
             self.history = dict(zip(names, series, strict=True))
             self._last_history = now
+
+        if now - self._last_incident >= 10:
+            self.incidents = await self._incidents(client, actions, now)
+            self._last_incident = now
 
         statuses = [h["status"] for h in hosts.values()]
         self.snapshot = {
@@ -207,9 +216,53 @@ class Collector:
             "stage": story.pipeline_stage(hosts, alerts, actions, now),
             "demo": self.demo.status(),
             "events": self.log.latest(),
+            "incident": self.incidents[0] if self.incidents else None,
+            "history": self.incidents[1:],
             "sources": dict(self.sources),
             "counts": {s: statuses.count(s) for s in ("healthy", "at_risk", "failing")},
         }
+
+    async def _first_alert(self, client, ep: dict, kind: str, now: float) -> float | None:
+        """First time an alert of `kind` (predictive / reactive) fired for the episode's host,
+        from the Prometheus alert history (to within 5 s)."""
+        end = min(now, (ep.get("recovered") or ep.get("stop") or now) + 300)
+        body = await self._get(
+            client,
+            "prometheus",
+            f"{PROMETHEUS_URL}/api/v1/query_range",
+            query=f'ALERTS{{alertstate="firing", kind="{kind}", host="{ep["host"]}"}}',
+            start=ep["start"],
+            end=max(end, ep["start"] + 15),
+            step=5,
+        )
+        times = [
+            float(t) for r in (body or {}).get("data", {}).get("result", []) for t, _ in r["values"]
+        ]
+        return min(times, default=None)
+
+    async def _incidents(self, client, actions: list[dict], now: float) -> list[dict]:
+        """The newest chaos episodes (label files), newest first, each with its first AI warning,
+        first old-style alarm (alert history) and first fix (remediation audit). Finished
+        incidents do not change any more, so they are computed once and cached."""
+        try:
+            episodes = incident.read_episodes(WORKDIR / "data" / "labels")
+        except OSError as exc:
+            logger.warning("label files not readable: %s", exc)
+            return []
+        out = []
+        for ep in sorted(episodes, key=lambda e: e["start"], reverse=True)[:HISTORY_INCIDENTS]:
+            cached = self._incident_cache.get(ep["episode_id"])
+            if cached is not None:
+                out.append(cached)
+                continue
+            warned = await self._first_alert(client, ep, "predictive", now)
+            classic = await self._first_alert(client, ep, "reactive", now)
+            summary = incident.summarise(ep, warned, actions, now, classic_at=classic)
+            finished = summary["outcome"] not in ("running", "unknown")
+            if finished and now - summary["end"] > 300:  # alerts have settled by then
+                self._incident_cache[ep["episode_id"]] = summary
+            out.append(summary)
+        return out
 
     def _track_demo(self, now: float) -> None:
         status = self.demo.status()
@@ -225,6 +278,26 @@ class Collector:
         entry = story.demo_entry("start", scenario, target, self.demo.ramp_minutes)
         self.log.add(entry, target)
         self._demo_announced_end = False
+
+
+def recent_fix(actions: list[dict], host: str, now: float, window_s: float = 900) -> dict | None:
+    """The newest fix decision for a host in the last 15 minutes (for the server card)."""
+    fixes = [
+        a
+        for a in actions
+        if a.get("host") == host
+        and a.get("outcome") in ("success", "dry_run")
+        and a.get("status", "firing") == "firing"
+        and now - float(a.get("ts", 0)) <= window_s
+    ]
+    newest = max(fixes, key=lambda a: a["ts"], default=None)
+    if newest is None:
+        return None
+    return {
+        "ts": newest["ts"],
+        "live": newest["outcome"] == "success",
+        "text": story.ACTION_TEXT.get(newest.get("action", ""), newest.get("action", "")),
+    }
 
 
 def system_summary(hosts: dict[str, dict]) -> dict:
@@ -295,6 +368,18 @@ def history() -> dict:
 @app.get("/api/results")
 def results() -> dict:
     return json.loads((HERE / "results.json").read_text(encoding="utf-8"))
+
+
+_MODEL_CARDS: dict[str, dict | None] = {}
+
+
+@app.get("/api/model")
+def model() -> dict:
+    """The running model explained (version from the ML service, report from data/eval)."""
+    version = (COLLECTOR.snapshot.get("model") or {}).get("version")
+    if version not in _MODEL_CARDS:
+        _MODEL_CARDS[version] = model_card.build(version, WORKDIR / "data" / "eval")
+    return {"card": _MODEL_CARDS[version]}
 
 
 @app.get("/api/demo/options")

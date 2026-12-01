@@ -198,6 +198,17 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/pmims-overview.json
+    # Grafana saves the admin password in its database on the FIRST start and ignores later
+    # changes of GF_SECURITY_ADMIN_PASSWORD - .env and Grafana had drifted apart (login 401).
+    # Re-apply the .env password at every start, so "password from .env" is always true.
+    # Output is discarded: the value never reaches the logs.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        grafana cli --homepath "$$GF_PATHS_HOME" --config "$$GF_PATHS_CONFIG"
+        admin reset-admin-password "$$GF_SECURITY_ADMIN_PASSWORD" >/dev/null 2>&1 || true;
+        exec /run.sh
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro

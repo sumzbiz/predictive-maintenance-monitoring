@@ -190,12 +190,17 @@ class EventLog:
             if rec.get("outcome") == "success" and rec.get("host") in self._hosts:
                 self._hosts[rec["host"]].fixed = True
 
-        # 3) server state changes: failed / healthy again (with the honest reason)
+        # 3) server state changes: failed / healthy again (with the honest reason). Only a real
+        # warning or failure opens an incident: a short risk blip that never became an alert
+        # would otherwise produce "healthy again" lines for nothing.
+        alerting = {a.get("host") for a in firing.values()}
         for host, info in hosts.items():
             mem = self._hosts.setdefault(host, _HostMemory())
             status = info["status"]
             if status in ("at_risk", "failing"):
-                mem.in_incident, mem.healthy_since = True, None
+                mem.healthy_since = None
+                if status == "failing" or host in alerting:
+                    mem.in_incident = True
                 if status == "failing" and not mem.failed:
                     mem.failed = True
                     if self._primed:

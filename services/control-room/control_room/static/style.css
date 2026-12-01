@@ -17,6 +17,8 @@
 }
 
 * { box-sizing: border-box; }
+/* `hidden` must always win over a component's own display value (an empty fix badge showed) */
+[hidden] { display: none !important; }
 html { background: var(--cockpit); }
 body {
   margin: 0;
@@ -150,6 +152,102 @@ main, .top, .foot { max-width: 1320px; margin: 0 auto; padding: 0 28px; }
 .spark figcaption { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
 .instrument__foot { margin: 10px 0 0; font-size: 0.85rem; color: var(--muted); }
 
+/* auto-fix marker on a server card */
+.fixchip {
+  display: inline-flex; gap: 6px; align-items: center; margin: 0 0 10px;
+  padding: 4px 12px; border-radius: 999px; font-size: 0.9rem;
+  background: rgb(94 211 195 / 14%); color: var(--calm);
+}
+.fixchip--test { background: rgb(143 184 255 / 14%); color: var(--info); }
+
+/* demo banner: sticks to the top while a demo runs */
+.banner {
+  position: sticky; top: 0; z-index: 5;
+  display: grid; grid-template-columns: auto 1fr minmax(120px, 260px); gap: 14px; align-items: center;
+  max-width: 1320px; margin: 0 auto 18px; padding: 10px 28px;
+  background: #3a2c0c; color: #ffe2a8; border-bottom: 2px solid var(--caution);
+  font-weight: 600;
+}
+.banner[hidden] { display: none; }
+.banner__icon { font-size: 1.3rem; }
+.banner__bar { height: 8px; background: rgb(0 0 0 / 30%); border-radius: 4px; overflow: hidden; }
+.banner__bar span { display: block; height: 100%; width: 0; background: var(--caution); transition: width 1s linear; }
+
+/* latest incident: verdict on the left, the sequence of what happened on the right */
+.incident {
+  --tone: var(--muted);
+  margin-top: 26px;
+  display: grid; grid-template-columns: minmax(260px, 0.8fr) 2fr; gap: 30px; align-items: center;
+  padding: 22px 26px; border-radius: var(--radius-lg);
+  border: 1px solid var(--panel-edge);
+  background: linear-gradient(90deg, rgb(255 255 255 / 3%), transparent 60%);
+}
+.incident[hidden] { display: none; }
+.incident[data-outcome="prevented"] { --tone: var(--calm); }
+.incident[data-outcome="failed_warned"] { --tone: var(--caution); }
+.incident[data-outcome="failed"] { --tone: var(--alarm); }
+.incident[data-outcome="running"] { --tone: var(--info); }
+.incident .section-title { margin-bottom: 4px; color: var(--muted); font-size: 1rem; font-weight: 600; }
+.incident__headline { margin: 0; font-size: 2.3rem; font-weight: 700; font-stretch: 75%; line-height: 1.1; color: var(--tone); }
+.incident__detail { margin: 8px 0 6px; line-height: 1.45; }
+.incident__meta { margin: 0; color: var(--muted); font-size: 0.88rem; }
+
+.track { list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.mark { position: relative; padding-top: 34px; text-align: center; min-width: 0; }
+.mark::before { /* the line to the previous milestone */
+  content: ""; position: absolute; top: 13px; left: -50%; right: 50%; height: 3px; background: var(--panel-edge);
+}
+.mark:first-child::before { display: none; }
+.mark__dot {
+  position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
+  width: 20px; height: 20px; border-radius: 50%; background: var(--panel); border: 3px solid var(--muted);
+}
+.mark--start .mark__dot { border-color: var(--caution); }
+.mark--warning .mark__dot { border-color: var(--caution); background: var(--caution); }
+.mark--fix .mark__dot { border-color: var(--calm); background: var(--calm); }
+.mark--failure .mark__dot { border-color: var(--alarm); background: var(--alarm); }
+.mark--end .mark__dot { border-color: var(--calm); }
+.mark--pending .mark__dot { border-style: dashed; animation: pulse 1.6s ease-in-out infinite; }
+.mark__gap { /* time since the previous milestone, written on the line */
+  position: absolute; top: -8px; left: -50%; right: 50%; text-align: center;
+  font-size: 0.8rem; color: var(--ink); font-weight: 600;
+}
+.mark__label { display: block; font-weight: 600; line-height: 1.25; padding: 0 6px; }
+.mark__time { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+
+.incident__classic { margin: 0 0 8px; padding-left: 12px; border-left: 3px solid var(--alarm); color: var(--muted); font-size: 0.95rem; }
+.mark__dot { z-index: 1; }
+.mark--classic .mark__dot { border-color: var(--alarm); border-style: dashed; }
+
+/* earlier incidents */
+.history { margin-top: 46px; }
+.history[hidden], .brain[hidden] { display: none; }
+.history__table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+.history__table th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid var(--panel-edge); }
+.history__table td { padding: 10px; border-bottom: 1px solid rgb(36 68 78 / 60%); vertical-align: top; }
+.badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.85rem; font-weight: 600; white-space: nowrap; }
+.badge--prevented { background: rgb(94 211 195 / 18%); color: var(--calm); }
+.badge--failed_warned { background: rgb(245 181 63 / 18%); color: var(--caution); }
+.badge--failed { background: rgb(255 97 89 / 18%); color: var(--alarm); }
+.badge--running { background: rgb(143 184 255 / 18%); color: var(--info); }
+.badge--no_failure, .badge--unknown { background: rgb(139 165 172 / 15%); color: var(--muted); }
+
+/* inside the AI */
+.brain { margin-top: 46px; }
+.brain__intro { margin: -6px 0 18px; color: var(--muted); max-width: 70ch; }
+.brain__grid { display: grid; grid-template-columns: 1fr 1.3fr; gap: 34px; align-items: start; }
+.brain__facts { margin: 0; display: grid; gap: 14px; }
+.brain__facts div { display: grid; grid-template-columns: 130px 1fr; gap: 14px; align-items: baseline; }
+.brain__facts dt { font-size: 1.7rem; font-weight: 700; font-stretch: 75%; text-align: right; }
+.brain__facts dd { margin: 0; color: var(--muted); }
+.brain__signals { margin: 0; }
+.brain__signals figcaption { color: var(--muted); margin-bottom: 10px; }
+.brain__signals ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.signal { display: grid; grid-template-columns: 1fr 160px; gap: 12px; align-items: center; }
+.signal__bar { height: 10px; border-radius: 5px; background: #0e252c; overflow: hidden; }
+.signal__bar span { display: block; height: 100%; background: var(--info); border-radius: 5px; }
+.brain__src { color: var(--muted); font-size: 0.85rem; margin-top: 14px; }
+
 /* ---------- sections ---------- */
 .section-title { font-size: 1.35rem; font-weight: 700; margin: 0 0 14px; font-stretch: 87.5%; }
 .flow, .split, .results { margin-top: 46px; }
@@ -270,8 +368,23 @@ main, .top, .foot { max-width: 1320px; margin: 0 auto; padding: 0 28px; }
   .step--now { border-left-color: var(--caution); }
   .step--done { border-left-color: rgb(94 211 195 / 45%); }
 }
+@media (max-width: 900px) {
+  .incident { grid-template-columns: 1fr; }
+  .brain__grid { grid-template-columns: 1fr; }
+  .history__table thead { display: none; }
+  .history__table tr { display: grid; grid-template-columns: 1fr 1fr; padding: 8px 0; border-bottom: 1px solid var(--panel-edge); }
+  .history__table td { border: 0; padding: 4px 6px; }
+}
 @media (max-width: 620px) {
   main, .top, .foot { padding: 0 16px; }
+  .banner { grid-template-columns: auto 1fr; padding: 10px 16px; }
+  .banner__bar { grid-column: 1 / -1; }
+  .incident { padding: 18px 16px; }
+  .track { grid-auto-flow: row; gap: 14px; }
+  .mark { padding: 0 0 0 34px; text-align: left; }
+  .mark::before { display: none; }
+  .mark__dot { left: 10px; top: 2px; }
+  .mark__gap { position: static; display: block; color: var(--muted); }
   .top { padding-top: 18px; }
   .servers { grid-template-columns: 1fr; }
   .instrument__body { grid-template-columns: 1fr; }
