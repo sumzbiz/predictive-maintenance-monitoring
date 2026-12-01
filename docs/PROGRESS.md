@@ -352,5 +352,24 @@ Goal: fix the two weaknesses the evaluation exposed, measured on the real datase
 - Row-level F1 not comparable across label definitions (harder rows now scored).
 - The deployed models predate the guard; it becomes active with the next training.
 
-### Next
-- Live remediation (DRY_RUN=false) end-to-end test locally – needs Docker Desktop (owner's OK).
+- CI turned red on 2026-11-30 without a code change to the images: Trivy found libzstd1
+  CVE-2026-124851 and zlib1g CVE-2026-85091 (fixed in deb12u1). Root cause: the GitHub
+  Actions build cache replayed the `apt-get upgrade` layer from the first build (same
+  instruction text), so fixes released later never reached the image. Fix: a daily
+  `SECURITY_REFRESH=<date>` build arg (CI + deploy.sh) – run 46482558454 green again.
+- Local stack rebuilt with the new code (owner's OK to start Docker Desktop); `make train` →
+  model v3 promoted; live `pmims_ml_drift` 0.24 / 0.45 on the healthy hosts.
+
+- **Live remediation test** (DRY_RUN=false, local, disk_fill): AI warning 3.4 min after the
+  fault start, `clean_old_logs` executed twice (cooldown respected), failure prevented – PASS
+  (RESULTS §6). First attempt (2026-11-30) was cut off when the PC slept; the restart left NUL
+  bytes in the audit file and showed the remediation service forgot its cooldown on restart →
+  it now restores history + cooldown from the audit file (NUL-tolerant, tested).
+  `DRY_RUN=true` restored afterwards.
+- **Control Room** (`services/control-room`, <http://localhost:8090>): one plain-English page for
+  non-specialists – server instruments (risk dial, "disk full in N min"), live event feed,
+  "Try it" demo buttons (local only, fixed scenarios, demo labels excluded from training),
+  measured results from RESULTS.md (a test checks every number is in the document). Part of
+  `make local-up`; tests, hadolint, Trivy (clean after removing pip from the runtime venv).
+- Mistake noted: `docker compose up --build control-room` also rebuilt and recreated its
+  dependencies mid-test; use `--no-deps` when adding a service to a running stack.

@@ -105,7 +105,11 @@ def main(argv: list[str] | None = None) -> int:
         "--exclude-labels",
         type=Path,
         nargs="*",
-        default=[REPO / "data/labels/smoke_events.jsonl", REPO / "data/labels/e2e_events.jsonl"],
+        default=[
+            REPO / "data/labels/smoke_events.jsonl",
+            REPO / "data/labels/e2e_events.jsonl",
+            REPO / "data/labels/demo_events.jsonl",  # Control Room "Try it" buttons
+        ],
         help="experiments NOT part of the dataset (smoke / end-to-end tests): windows dropped",
     )
     parser.add_argument("--no-mlflow", action="store_true")

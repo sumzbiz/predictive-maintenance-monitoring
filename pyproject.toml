@@ -29,9 +29,10 @@ pythonpath = [
   "services/sample-app",
   "services/ml-service",
   "services/remediation-service",
+  "services/control-room",
   "services/loadgen",
   "chaos",
 ]
 
 [tool.coverage.run]
-source = ["sample_app", "ml_service", "remediation_service", "loadgen", "chaos"]
+source = ["sample_app", "ml_service", "remediation_service", "control_room", "loadgen", "chaos"]

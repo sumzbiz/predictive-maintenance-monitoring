@@ -254,6 +254,48 @@ slept in between); the alert needs 35 + 30 = 65 continuous minutes, possible onl
 With the guard, the §3 deployment mistake would have been flagged ~65 min after the deploy
 and the misleading FailurePredicted alerts suppressed.
 
-Not yet shown live: the guard was validated by replaying recorded data; the deployed models
-(local v2, AWS v1) predate it and carry no reference – the next `make train` / AWS retrain
-creates bundles with it (older bundles keep working, without drift values).
+**Live (local stack, 2026-11-30):** `make train` produced model v3 with the new labels,
+features and drift reference (F1 0.960, 8/8, lead 13.3 min, healthy-host alert time 1.59
+min/h); the promotion gate promoted it over v2 (0.960 > 0.950 – note: the two F1 values are
+measured on slightly different scored rows, see §5.1). The ML service loaded it from MLflow
+and exported `pmims_ml_drift` for both healthy simulated hosts: worst signal memory, 0.24 and
+0.45 – far below 4, as expected for a model in its own environment. The AWS model v1 predates
+the guard (no reference); the next AWS retrain creates one.
+
+## 6. Live remediation test – the fix really runs (local, 2026-12-01)
+
+Until now every remediation was DRY-RUN (decision logged, nothing executed). With the owner's
+OK the local stack ran once with `DRY_RUN=false`: `scripts/e2e.py --scenario disk_fill
+--target target-1 --ramp-minutes 15`, model v3 (with the §5 changes), log
+`data/logs/e2e-local-live-disk_fill.log`, audit trail in the remediation service.
+
+| Time (UTC) | Event |
+|---|---|
+| 14:23:18 | fault started: a runaway writer fills target-1's disk over 15 min |
+| 14:26:40 | **predictive alerts** FailurePredicted + ResourceExhaustionPredicted (3.4 min after the start) |
+| 14:27:12 | **`clean_old_logs` executed – success**: disk 23 % → a few % |
+| 14:27–14:38 | the writer keeps writing (it is a 15-min fault): disk back to 69 %, forecast "full in ~6 min" |
+| 14:38:28 | **`clean_old_logs` executed again – success** (11.3 min after the first; cooldown 10 min): disk 69 % → 6 % |
+| 14:45:50 | end of the fault window: **failure condition NOT reached** – the disk never got to 95 % |
+| 14:45:52 | host healthy; no reactive alert fired |
+
+**Result: PASS – failure prevented** (predictive alert before any failure, remediation
+executed and audited, host recovered). The e2e script also prints a "lead time" of 19.2 min;
+without a failure that number has no meaning and is not used.
+
+![Local live remediation test](img/e2e_local_live_remediation.png)
+
+*Disk (green): two drops = the two automatic clean-ups; it never reaches the red 95 % line.
+Failure risk stays above 0.5 until 14:44, ~6 min after the second fix – the remaining
+after-effect (§5.1).*
+
+Honest notes:
+* One run, one scenario (disk_fill – the action with the clearest effect). `restart_container`
+  and `scale_out_app` are covered by unit tests and the dry-run path, not by a live run.
+* During the test I rebuilt the stack and the remediation container was recreated at 14:34:54,
+  which reset its in-memory cooldown. The second fix came after the 10-min cooldown would have
+  expired anyway (14:37:12), so the result is unaffected – but it exposed a real gap: a restart
+  forgot recent fixes. Fixed: the service now reloads its history and cooldown from the audit
+  file on start (tested, including a power-loss-damaged file with NUL bytes, which this PC
+  produced when it slept during the first attempt).
+* Afterwards `DRY_RUN=true` was restored (default, and the setting for every other run).

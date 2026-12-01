@@ -74,6 +74,13 @@ environment, 83 % for the local model on AWS data – exactly the mistake we mad
 (RESULTS §5.2). Why medians and 30 minutes: a real incident also moves the data, but our fault
 ramps last 12–20 minutes; a different normal lasts forever.
 
+**Q: Did the automatic fix ever really run, or only on paper?**
+Once, live, on the local stack (RESULTS §6): the AI warned 3.4 minutes after a disk started
+filling, `clean_old_logs` really deleted the files 32 seconds later, and when the fault kept
+writing, a second clean-up after the 10-minute cooldown kept the disk below "full" – the
+failure never happened. Every other run is DRY-RUN by design. The test also exposed a gap: a
+restarted service forgot its cooldown. It now reloads history and cooldown from its audit file.
+
 **Q: What stops the remediation from doing damage?**
 DRY_RUN by default; only 4 allowlisted actions with fixed commands; action chosen by a table
 from `failure_type`, never from alert text; unknown hosts refused (a test sends
@@ -122,7 +129,8 @@ Anomaly ≠ failure: unusual but harmless behaviour is common. It is an `info` a
   fix (RESULTS §5.1) 0.7 min (local) / 0.3 min (AWS) of alert per recovery on average,
   max 4.75 min.
 * The local model does not transfer to AWS (see above); every environment needs its own data.
-* Single region, single AZ, one monitoring server (no HA); remediation tested in DRY_RUN.
+* Single region, single AZ, one monitoring server (no HA). Remediation ran live once
+  (local disk_fill, RESULTS §6: failure prevented); the other actions only in DRY_RUN + tests.
 
 ## 4. Future work
 

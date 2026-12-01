@@ -13,7 +13,9 @@ problem listed here actually happened during the project (details in PROGRESS.md
 | Labelled dataset (background) | `make data-gen HOURS=3 FIRST=disk_fill` · stop: `make data-gen-stop` |
 | Train / promote | `make train` (MLflow at <http://localhost:5000>) |
 | Notebooks | `make notebooks` |
+| Enhancement experiments (after-effect, drift guard; RESULTS §5) | `make experiments` |
 | End-to-end test | `make e2e-local E2E_SCENARIO=disk_fill TARGET=target-1` |
+| Visual demo page (no login) | Control Room <http://localhost:8090> (part of `make local-up`) |
 | All checks CI runs | `make check` |
 | AWS: create / update | `make plan` → review → `make apply` → `make deploy` → `make smoke` |
 | AWS: remove everything | `make destroy` (then optionally `make destroy-bootstrap`) |
@@ -68,6 +70,9 @@ blocks commits that contain secrets.
 | CI: Trivy job fails with HIGH findings in `debian` packages | a CVE was fixed in Debian after the python base image was built | the Dockerfiles run `apt-get upgrade`; just re-run CI (if a fix is not released yet, it is ignored: `ignore-unfixed`) |
 | CI: "Unable to resolve action … unable to find version" | wrong action ref | pin actions to an existing tag or, for security-critical ones (Trivy), a full commit SHA |
 | CD job is skipped | `AWS_DEPLOY` is not `true` (AWS is down) | intended; `make cd-enable` while the environment is up |
+| CI Trivy fails although the Dockerfiles run `apt-get upgrade` | the build cache replayed an old upgrade layer | fixed: `SECURITY_REFRESH=<date>` build arg rebuilds it daily; re-run the job the next day if a fix was released today |
+| `ModelDriftDetected` fires | the host's normal data is unlike the model's training data (e.g. a model trained elsewhere) | `FailurePredicted` is suppressed for that host; retrain on data from this environment (`make train` / `deploy/aws-datagen.sh`) |
+| Drift panel empty | the loaded model was trained before the drift guard existed | next `make train` / retrain creates a bundle with a reference |
 | `gh` says the token is invalid | expired login | `gh auth login -h github.com` (device code; GitHub may ask for an e-mailed confirmation code) |
 
 ## 5. Remediation in LIVE mode (careful)

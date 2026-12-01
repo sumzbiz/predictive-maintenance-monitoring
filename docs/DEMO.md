@@ -3,6 +3,25 @@
 The demo runs **locally** (no cloud cost, no dependency on venue Wi-Fi except Slack).
 Prepare 15 minutes before; the fault ramps over ~6 minutes during the talk.
 
+## Easiest version: the Control Room (for any audience)
+
+One page, no login, no terminal during the talk: <http://localhost:8090>.
+
+| Time | Do | Say |
+|---|---|---|
+| 0:00 | Show the two server instruments | "Two servers run a web app. The dial is the AI's chance of failure in the next 30 minutes – both are low and green." |
+| 0:30 | **Try it yourself** → Server 1 → **Fill the disk** | "I make a log file grow out of control, the way real disks fill up. Nothing is broken yet." |
+| 2:00 | The dial rises; **Disk full in N min** appears | "The AI recognises the pattern and the forecast says when the disk will be full." |
+| 3:00 | Server 1 turns amber; the feed says **AI predicts a full disk … (90 % sure)** | "That is the early warning: minutes before the failure. The team gets the same message in Slack." |
+| 3:30 | The feed shows the **Auto-fix** line; *How it works* lights up step 5 | "The system picks a safe, pre-approved fix. In safe test mode it only writes down what it would do." |
+| 4:30 | Scroll to **Measured results** | "On real cloud servers it warned before 12 of 12 failures, 12 minutes early on average; old-style alarms went off only after the failure." |
+
+Tip: start the demo 2–3 minutes before you begin talking if time is short – the warning needs
+the fault to build up for a few minutes, exactly like a real incident. **Stop the demo** removes
+the fault at any time. Demo runs are kept out of the training data.
+
+## Engineer version (Grafana + terminal)
+
 ## Before the audience arrives (T − 15 min)
 
 ```bash
@@ -44,7 +63,9 @@ curl -s localhost:8010/health             # models_loaded: true (production mode
 
 Set `DRY_RUN=false` in `.env`, `make local-up`, repeat the disk_fill demo: the remediation
 deletes the archived log files when the prediction fires and the **failure never happens** –
-the chaos run reports "failure condition NOT reached". Set it back to `true` afterwards.
+the chaos run reports "failure condition NOT reached" (done on 2026-12-01, RESULTS §6; the
+Control Room then shows "Auto-fix: live" and "the auto-fix PREVENTED the failure"). Set it
+back to `true` afterwards.
 
 ## After a cloud demo
 

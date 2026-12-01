@@ -51,6 +51,7 @@ flowchart LR
 | ml-service | pulls 35 min of history every 30 s, builds features, runs 3 models, exports gauges | `services/ml-service/ml_service/` |
 | Alertmanager | grouping, inhibition, Slack, remediation webhook | `scripts/render_alertmanager.py`, `monitoring/alertmanager/templates/` |
 | remediation-service | decides and (optionally) executes one of 4 allowlisted actions | `services/remediation-service/` |
+| control-room (local) | one plain-English page: server instruments, event feed, demo buttons, measured results; reads Prometheus / ml-service / remediation, writes nothing except fixed demo runs | `services/control-room/` |
 | Loki + Promtail | logs (app logs, remediation audit) next to the metrics in Grafana | `monitoring/loki/`, `monitoring/promtail/` |
 | MLflow | experiment runs, metrics, model registry with a `production` alias | `services/ml-service/train.py` |
 | chaos toolkit | gradual faults + labels (ground truth) | `chaos/` |

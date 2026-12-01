@@ -51,6 +51,33 @@ DRY_RUN_GAUGE = Gauge("pmims_remediation_dry_run", "1 if the service runs in DRY
 DRY_RUN_GAUGE.set(1 if DRY_RUN else 0)
 
 RECENT: collections.deque[dict] = collections.deque(maxlen=500)
+GUARDED_OUTCOMES = {"success", "failed", "dry_run"}  # the decisions GUARD.record() counted
+
+
+def load_audit(path: str, limit: int = 500) -> list[dict]:
+    """The last `limit` decisions from the audit file (oldest first). Tolerant on purpose: a
+    machine that lost power can leave NUL bytes or a half-written line at the end."""
+    if not path or not Path(path).exists():
+        return []
+    raw = Path(path).read_bytes().replace(b"\x00", b"").decode("utf-8", errors="replace")
+    records = []
+    for line in raw.splitlines()[-limit:]:
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            continue
+    return [r for r in records if isinstance(r, dict) and "ts" in r]
+
+
+def restore_from_audit(records: list[dict]) -> None:
+    """After a restart: the /actions history and the cooldown / hourly limit continue."""
+    for rec in records:
+        RECENT.append(rec)
+        if rec.get("outcome") in GUARDED_OUTCOMES and rec.get("host") and rec.get("action"):
+            GUARD.restore(rec["host"], rec["action"], float(rec["ts"]))
+
+
+restore_from_audit(load_audit(AUDIT_FILE))
 
 
 # ---- Alertmanager webhook payload (only the fields we use) ----

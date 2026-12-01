@@ -77,6 +77,13 @@ class Guard:
         self.last[(host, action)] = now
         self.recent.append(now)
 
+    def restore(self, host: str, action: str, ts: float) -> None:
+        """Re-apply a decision from the audit log after a restart, so a restart can not be
+        used (or happen by accident) to skip the cooldown and the hourly limit."""
+        self.last[(host, action)] = max(ts, self.last.get((host, action), 0.0))
+        if self.clock() - ts <= 3600:
+            self.recent = deque(sorted([*self.recent, ts]))
+
 
 def decide(labels: dict[str, str], status: str, known_hosts: set[str], guard: Guard) -> Decision:
     action = choose_action(labels)
