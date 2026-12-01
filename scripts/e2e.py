@@ -113,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ml", default="http://localhost:8010")
     parser.add_argument("--remediation", default="http://localhost:8020")
     parser.add_argument("--grafana", default="http://localhost:3000")
-    parser.add_argument("--env", default="local", choices=["local", "aws"])
+    # cliens-local: the CLIENS local production copy (docs/CLIENS.md), never the live site.
+    parser.add_argument("--env", default="local", choices=["local", "aws", "cliens-local"])
     parser.add_argument(
         "--forecast-only",
         action="store_true",
