@@ -415,3 +415,17 @@ Goal: fix the two weaknesses the evaluation exposed, measured on the real datase
   headers) - the page looked broken after an update. Fix: `Cache-Control: no-cache` for the page
   and its files (+ test). Tour card covered the section it explained - now placed beside it.
 - Checked in Chrome: both themes, large text, tour steps 1-4 by keyboard, tips, no console errors.
+
+## Mission Control redesign (2026-12-01)
+Owner chose "Mission control" + "one screen, no scrolling" from three proposed looks.
+- New theme: deep navy with a faint grid, mission-orange chrome, monospace instrument numbers,
+  status boards NOMINAL / CAUTION / FAILURE with a plain-English line, a live mm:ss countdown,
+  incident timeline in T+ times, UTC + local clocks; Day mode, large text, tour, "?" kept.
+- Layout: Live tab fits one screen (pipeline, SRV-1/SRV-2, mission log, latest incident, test
+  console); tabs for Results, Incident history, The AI (deep links #results etc., back button).
+- Found while testing at the owner's screen size (1536 x 695 visible): the header was squeezed
+  to 21 px - a CSS class collision (`.bar` used by the header AND the results chart bars) -
+  renamed to `.topbar`; the live view needed ~870 px - boards made compact (telemetry side by
+  side, a risk trace that shrinks first, footnote only when it warns); verified with measured
+  element sizes (no panel overflows, page exactly one screen). Tabs ignored address changes -
+  fixed. Wording unified: "test" everywhere in the console and the log.

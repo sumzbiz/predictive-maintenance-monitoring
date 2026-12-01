@@ -3,26 +3,26 @@
 The demo runs **locally** (no cloud cost, no dependency on venue Wi-Fi except Slack).
 Prepare 15 minutes before; the fault ramps over ~6 minutes during the talk.
 
-## Easiest version: the Control Room (for any audience)
+## Easiest version: Mission Control (for any audience)
 
-One page, no login, no terminal during the talk: <http://localhost:8090>.
+One screen, no login, no terminal during the talk: <http://localhost:8090>.
 
-Before the talk: on a projector switch to **Day theme** (and **Large text** for a big room) in
+Before the talk: on a projector switch to **Day mode** (and **Large text** for a big room) in
 the top-right corner - the choice is remembered in that browser. **Show me around** gives a
-6-step guided tour of the page; every "?" explains one element in a sentence.
+6-step guided tour; every "?" explains one element in a sentence.
 
 | Time | Do | Say |
 |---|---|---|
-| 0:00 | Show the two server instruments | "Two servers run a web app. The dial is the AI's chance of failure in the next 30 minutes – both are low and green." |
-| 0:30 | **Try it yourself** → Server 1 → **Fill the disk** | "I make a log file grow out of control, the way real disks fill up. Nothing is broken yet." |
-| 2:00 | The dial rises; **Disk full in N min** appears | "The AI recognises the pattern and the forecast says when the disk will be full." |
-| 3:00 | Server 1 turns amber; the feed says **AI predicts a full disk … (90 % sure)** | "That is the early warning: minutes before the failure. The team gets the same message in Slack." |
-| 3:30 | The feed shows the **Auto-fix** line; *How it works* lights up step 5 | "The system picks a safe, pre-approved fix. In safe test mode it only writes down what it would do." |
-| 4:30 | Scroll to **Measured results** | "On real cloud servers it warned before 12 of 12 failures, 12 minutes early on average; old-style alarms went off only after the failure." |
+| 0:00 | Point at the two status boards (SRV-1, SRV-2) | "Two servers run a web app. The big number is the AI's chance of failure in the next 30 minutes - both are NOMINAL." |
+| 0:30 | **Test console** → SRV-1 → **Fill the disk** | "I make a log file grow out of control, the way real disks fill up. Nothing is broken yet." |
+| 2:00 | The risk bar fills; the orange clock **Disk full in 09:12** counts down | "The AI recognises the pattern and the forecast says when the disk will be full." |
+| 3:00 | SRV-1 turns **CAUTION**; the mission log says **AI predicts a full disk ... (90 % sure)** | "That is the early warning: minutes before the failure. The team gets the same message in Slack." |
+| 3:30 | The log shows the **Auto-fix** line; the pipeline lights step 5; the incident shows T+ times | "The system picks a safe, pre-approved fix. In safe test mode it only writes down what it would do." |
+| 4:30 | Open the **Results** tab | "On real cloud servers it warned before 12 of 12 failures, 12 minutes early on average; old-style alarms went off only after the failure." |
 
-Tip: start the demo 2–3 minutes before you begin talking if time is short – the warning needs
-the fault to build up for a few minutes, exactly like a real incident. **Stop the demo** removes
-the fault at any time. Demo runs are kept out of the training data.
+Tip: start the test 2-3 minutes before you begin talking if time is short - the warning needs
+the fault to build up for a few minutes, exactly like a real incident. **Stop test** removes
+the fault at any time. Test runs are kept out of the training data.
 
 ## Engineer version (Grafana + terminal)
 
@@ -68,7 +68,7 @@ curl -s localhost:8010/health             # models_loaded: true (production mode
 Set `DRY_RUN=false` in `.env`, `make local-up`, repeat the disk_fill demo: the remediation
 deletes the archived log files when the prediction fires and the **failure never happens** –
 the chaos run reports "failure condition NOT reached" (done on 2026-12-01, RESULTS §6; the
-Control Room then shows "Auto-fix: live" and "the auto-fix PREVENTED the failure"). Set it
+Mission Control then shows "Auto-fix: LIVE" and "the auto-fix PREVENTED the failure"). Set it
 back to `true` afterwards.
 
 ## After a cloud demo

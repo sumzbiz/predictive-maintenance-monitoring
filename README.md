@@ -30,12 +30,13 @@ make local-status     # verify: targets UP, series present, dashboards load
 make e2e-local        # chaos -> prediction -> alert -> remediation log -> recovery
 ```
 
-Open the **Control Room** at <http://localhost:8090>: one page in plain English with both
-servers' chance of failure, a "disk full in N minutes" forecast, the story of the latest
-incident (fault start → AI warning → auto-fix → outcome, compared with the old-style alarm),
-a live feed, buttons to start a demo failure, what the AI pays attention to, and the measured
-results. No login. Day / Night theme, large text for projectors, and a guided tour
-("Show me around").
+Open **Mission Control** at <http://localhost:8090>: a launch-control style page that fits on
+one screen - each server's chance of failure on a status board (NOMINAL / CAUTION / FAILURE),
+a live "disk full in 09:12" countdown, the mission log in plain English, the latest incident
+with T+ times (fault start → AI warning → auto-fix → outcome, compared with the old-style
+alarm) and a test console to cause a failure on purpose. Tabs for the measured results,
+incident history and "The AI". No login. Day / Night mode, large text for projectors and a
+guided tour ("Show me around").
 
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
 **PMIMS - Predictions & Remediation**.
