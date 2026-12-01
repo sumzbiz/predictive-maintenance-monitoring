@@ -231,18 +231,18 @@ class EventLog:
 
 
 def demo_entry(kind: str, scenario: str, target: str, minutes: float | None = None) -> dict:
-    """Feed entries for the demo buttons."""
+    """Feed entries for the test console (the demo buttons)."""
     who, what = host_name(target), failure_name(scenario)
     if kind == "start":
-        text = f"Demo started: simulating {what} on {who} (builds up over {minutes:g} minutes)"
+        text = f"Test started: simulating {what} on {who} (builds up over {minutes:g} minutes)"
         return {"icon": "🧪", "level": "info", "text": text}
     if kind == "stop":
         return {
             "icon": "⏹️",
             "level": "info",
-            "text": f"Demo stopped on {who}: the fault is removed",
+            "text": f"Test stopped on {who}: the fault is removed",
         }
-    return {"icon": "🏁", "level": "info", "text": f"Demo on {who} finished ({what})"}
+    return {"icon": "🏁", "level": "info", "text": f"Test on {who} finished ({what})"}
 
 
 def pipeline_stage(

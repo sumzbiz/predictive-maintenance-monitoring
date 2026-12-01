@@ -137,7 +137,7 @@ def test_incident_reads_label_files_and_picks_the_newest(tmp_path):
     )
     episodes = incident.read_episodes(tmp_path)
     newest = incident.latest(episodes)
-    assert newest["episode_id"] == "b" and newest["source"] == "a demo button"
+    assert newest["episode_id"] == "b" and newest["source"] == "the test console"
     old = next(e for e in episodes if e["episode_id"] == "a")
     assert old["source"] == "an end-to-end test" and old["failure_reached"] is False
 
@@ -267,7 +267,7 @@ def test_api_serves_page_results_and_rejects_bad_demo(monkeypatch):
     monkeypatch.setattr(main, "background_loop", _no_loop)
     with TestClient(main.app) as client:
         page = client.get("/")
-        assert page.status_code == 200 and "PMIMS Control Room" in page.text
+        assert page.status_code == 200 and "PMIMS Mission Control" in page.text
         assert client.get("/static/app.js").status_code == 200
         # never a stale page/stylesheet from the browser cache after an update
         assert page.headers["cache-control"] == "no-cache"

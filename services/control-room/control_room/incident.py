@@ -15,7 +15,7 @@ from pathlib import Path
 
 LABEL_FILES = ("demo_events.jsonl", "e2e_events.jsonl", "chaos_events.jsonl", "smoke_events.jsonl")
 SOURCES = {
-    "demo_events.jsonl": "a demo button",
+    "demo_events.jsonl": "the test console",
     "e2e_events.jsonl": "an end-to-end test",
     "chaos_events.jsonl": "a dataset experiment",
     "smoke_events.jsonl": "a smoke test",
