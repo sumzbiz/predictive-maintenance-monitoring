@@ -33,7 +33,8 @@ sys.path.insert(0, str(REPO / "services" / "ml-service"))
 
 import train  # noqa: E402 - services/ml-service/train.py (promotion rule, MLflow logging)
 from ml_service import evaluation, training  # noqa: E402
-from ml_service.labels import load_episodes  # noqa: E402
+from ml_service.labels import CLASSES, load_episodes  # noqa: E402
+from ml_service.models import ModelBundle  # noqa: E402
 
 GROUPS = {
     "pmims": ("target-1", "target-2"),
@@ -104,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--models-dir", type=Path, default=REPO / "data/cliens/models")
     parser.add_argument("--mlflow-uri", default="http://localhost:5000")
     parser.add_argument("--promote", action="store_true", help="log to MLflow + promotion rule")
+    parser.add_argument(
+        "--compare", type=Path, default=REPO / "models/production.joblib",
+        help="also score this (production) bundle on the CLIENS hosts it never saw",
+    )  # fmt: skip
     args = parser.parse_args(argv)
 
     cfg = training.TrainConfig()
@@ -127,6 +132,29 @@ def main(argv: list[str] | None = None) -> int:
     for key in SHOWN:
         cells = [overall.get(key)] + [by_group[g].get(key) for g in GROUPS]
         print(f"{key:40} " + " ".join("        -" if v is None else f"{v:9.3f}" for v in cells))
+
+    if args.compare and args.compare.exists():
+        # The production model never saw CLIENS, so on these rows it is as out-of-sample as the
+        # candidate's cross-validated predictions: a fair, like-for-like comparison.
+        production = ModelBundle.load(args.compare)
+        rows = frame[frame["host"].isin(GROUPS["cliens"])]
+        predicted = production.failure_probabilities(rows)
+        for cls in CLASSES[1:]:
+            if cls not in predicted:
+                predicted[cls] = 0.0
+        print()
+        print(f"On the CLIENS hosts: production {production.version} vs this candidate")
+        columns = ("prod live", "cand live", "prod copy", "cand copy")
+        print(f"{'metric':40}" + "".join(f" {c:>10}" for c in columns))
+        prod = {g: evaluate_group(frame, predicted, episodes, cfg, excluded, GROUPS[g])
+                for g in ("live", "copy")}  # fmt: skip
+        for key in SHOWN:
+            cells = [prod["live"].get(key), by_group["live"].get(key),
+                     prod["copy"].get(key), by_group["copy"].get(key)]  # fmt: skip
+            text = " ".join("         -" if v is None else f"{v:10.3f}" for v in cells)
+            print(f"{key:40} {text}")
+        by_group["production_on_live"] = prod["live"]
+        by_group["production_on_copy"] = prod["copy"]
 
     version = time.strftime("%Y%m%d-%H%M%S")
     bundle = training.fit_bundle(frame, cfg, version=version)
