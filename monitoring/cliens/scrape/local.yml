@@ -26,6 +26,10 @@ scrape_configs:
 
   - job_name: cliens-local-containers
     metrics_path: /containers
+    # cAdvisor stamps samples with its own (randomised, 15-30 s old) measurement time, so a rule
+    # evaluated "now" often missed the newest sample and the CPU rate dipped. Scrape-time
+    # stamps make every window complete when the recording rule runs.
+    honor_timestamps: false
     static_configs:
       - targets: ["host.docker.internal:9180"]
         labels: { host: cliens-local }
