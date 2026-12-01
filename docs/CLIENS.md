@@ -121,6 +121,27 @@ flowchart LR
 * Verification: the next redeploy kept the home page at 200, and the outside probes recorded
   0 failed checks out of 48 (home page) and 54 (readiness) over the 25 minutes around it.
 
+### 4. Measuring a container stack honestly (found during the failure tests)
+* **OOM kills are invisible on Docker Desktop.** cAdvisor's `container_oom_events_total` stayed 0
+  for 15 days of PMIMS's own memory-leak tests. Against a fixed 2 GiB budget the copy peaked at
+  ~92 % when its API reached its cap, so a leak would never have counted as a failure. The local
+  copy's memory is now measured against what the stack may use (other containers + the API's
+  cap): 1.0 = the API is at its cap, exactly what "memory exhausted" means on the real host. The
+  VM kernel's OOM counter backs up cAdvisor. Measured on the next leak: 0.86 -> 0.91 -> 0.956,
+  failure detected just before the cap.
+* **cAdvisor's CPU samples are irregular.** cAdvisor samples each container every 15-30 s
+  (randomised), stamps samples with that past measurement time, and by default stretches the
+  interval further for quiet containers. Under a constant 2-core load the recorded CPU ratio swung
+  between 0.6 and 1.0. Fixes: a fixed housekeeping rhythm (`--allow_dynamic_housekeeping=false`,
+  also on the live site), a 2-minute rate window and scrape-time stamps for the local copy.
+  Afterwards the ratio rose smoothly under the ramp (0.04 -> 0.09 -> 0.14 -> 0.23 -> 0.32). A
+  residual swing of 0.77-1.2 under full load is genuine (the load generator under the container's
+  CPU quota), so the classic "CPU above 90 % for 5 minutes" alarm never fired in the local CPU
+  tests; for CPU the classic comparison is "did not fire", not a lead time.
+* **Sudden crashes cannot be predicted.** CLIENS has no fault switch: its crash test is minutes of
+  normal data, then the API stops. Those episodes measure the reactive path and are excluded from
+  classifier training, so the model is never taught that normal data means "a crash is coming".
+
 ## How to run it
 
 ```bash
