@@ -1,0 +1,256 @@
+"""Turn raw monitoring data into a story a non-specialist can follow.
+
+Pure functions + one small class, no network: unit-tested in tests/test_control_room.py.
+
+  host_status()  ->  healthy / at_risk / failing (+ a one-line reason) for a server card
+  EventLog       ->  the "What is happening" feed: compares each new snapshot with the previous
+                     one and writes plain-English sentences for what changed (alert started or
+                     cleared, auto-fix taken, server failed, server healthy again)
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+HOST_NAMES = {"target-1": "Server 1", "target-2": "Server 2"}
+FAILURE_NAMES = {
+    "disk_fill": "a full disk",
+    "memory_leak": "running out of memory",
+    "cpu_spike": "a CPU overload",
+    "service_crash": "an app crash",
+    "unknown": "unusual behaviour",
+}
+ACTION_TEXT = {
+    "clean_old_logs": "deleted old log files to free disk space",
+    "restart_container": "restarted the app",
+    "scale_out_app": "started a second copy of the app",
+    "notify_only": "notified the team (no automatic fix for this)",
+}
+ENDED_NAMES = {  # "<server>: ... has ended"
+    "FailurePredicted": "the AI warning",
+    "ResourceExhaustionPredicted": "the forecast warning",
+    "AnomalyDetected": "the unusual behaviour",
+    "ModelDriftDetected": "the data mismatch",
+    "DiskFull": "the disk-full alarm",
+    "MemoryExhausted": "the out-of-memory alarm",
+    "CpuSaturated": "the CPU alarm",
+    "AppDown": "the app-down alarm",
+}
+HISTORY_S = 6 * 3600  # older auto-fix records are not replayed into the feed
+RISK_ALERT = 0.5  # = the FailurePredicted threshold
+CRITICAL = 0.95  # = the classic "it has failed" level for disk / memory
+HEALTHY_AGAIN_S = 60  # a server must stay healthy this long before we say "healthy again"
+
+
+def host_name(host: str) -> str:
+    return HOST_NAMES.get(host, host)
+
+
+def failure_name(failure_type: str | None) -> str:
+    return FAILURE_NAMES.get(
+        failure_type or "unknown", (failure_type or "a failure").replace("_", " ")
+    )
+
+
+def host_status(m: dict, alerts: list[dict]) -> tuple[str, str]:
+    """(status, reason) for one server from its metrics `m` and the alerts about it."""
+    if m.get("app_up") is None and m.get("cpu") is None:
+        return "unknown", "No data from this server yet"
+    reactive = [a for a in alerts if a["kind"] == "reactive" and a["state"] == "firing"]
+    if m.get("app_up") == 0:
+        return "failing", "The app is down"
+    if (m.get("disk") or 0) >= CRITICAL:
+        return "failing", "The disk is full"
+    if (m.get("memory") or 0) >= CRITICAL:
+        return "failing", "Memory is exhausted"
+    if reactive:
+        return "failing", reactive[0]["summary"] or "A classic alarm is firing"
+    predictive = [a for a in alerts if a["kind"] == "predictive" and a["state"] == "firing"]
+    if predictive:
+        return "at_risk", f"AI warning: {failure_name(predictive[0]['failure_type'])} is coming"
+    if (m.get("risk") or 0) >= RISK_ALERT:
+        return "at_risk", "Risk is rising - the AI is watching closely"
+    tte = [v for v in (m.get("tte_disk_min"), m.get("tte_memory_min")) if v is not None]
+    if tte and min(tte) < 60:
+        return "at_risk", "A resource will run out within the hour"
+    return "healthy", "Everything looks normal"
+
+
+def describe_alert(alert: dict, started: bool) -> dict:
+    """One feed entry for an alert that started firing (or cleared)."""
+    host, name = alert.get("host"), alert["alertname"]
+    who = host_name(host) if host else "The system"
+    if not started:
+        what = ENDED_NAMES.get(name, f"the {_plain(name)} alert")
+        return {"icon": "✔️", "level": "ok", "text": f"{who}: {what} has ended"}
+    if name == "FailurePredicted":
+        conf = alert.get("confidence") or ""
+        sure = f" ({conf} sure)" if conf else ""
+        text = f"AI predicts {failure_name(alert['failure_type'])} on {who} within 30 minutes{sure}"
+        return {"icon": "🔮", "level": "warning", "text": text}
+    if name == "ResourceExhaustionPredicted":
+        resource = alert.get("resource") or "a resource"
+        when = alert.get("predicted_time") or "soon"
+        return {"icon": "⏳", "level": "warning", "text": f"{who}: {resource} will be full {when}"}
+    if name == "AnomalyDetected":
+        return {"icon": "👀", "level": "info", "text": f"{who} is behaving unusually"}
+    if name == "ModelDriftDetected":
+        text = (
+            f"{who} no longer looks like the data the AI learnt from - its AI warnings are paused"
+        )
+        return {"icon": "🧭", "level": "warning", "text": text}
+    if name == "PredictionsStale":
+        return {"icon": "⚠️", "level": "warning", "text": "The AI has stopped producing predictions"}
+    if alert["kind"] == "reactive":
+        detail = alert.get("summary") or _plain(name)
+        return {"icon": "🚨", "level": "critical", "text": f"Classic alarm: {detail}"}
+    return {"icon": "🔔", "level": "info", "text": f"{who}: {alert.get('summary') or _plain(name)}"}
+
+
+def describe_action(record: dict) -> dict:
+    """One feed entry for a remediation decision (from the remediation service's /actions)."""
+    who = host_name(record.get("host", ""))
+    action = ACTION_TEXT.get(record.get("action", ""), record.get("action", "an action"))
+    outcome = record.get("outcome")
+    if outcome == "success":
+        return {"icon": "🛠️", "level": "ok", "text": f"Auto-fix on {who}: {action} - done"}
+    if outcome == "dry_run":
+        text = f"Auto-fix on {who} would have {action} (safe test mode: nothing changed)"
+        return {"icon": "🛠️", "level": "info", "text": text}
+    if outcome == "failed":
+        return {"icon": "❌", "level": "critical", "text": f"Auto-fix on {who} failed: {action}"}
+    reason = record.get("reason") or ""
+    if reason.startswith("cooldown"):
+        text = f"{who}: the same fix was just applied, so it is not repeated yet (10-minute pause)"
+    elif reason.startswith("rate limit"):
+        text = f"{who}: auto-fix paused, the safety limit of fixes per hour is reached"
+    else:
+        text = f"{who}: no automatic fix for this, the team is notified"
+    return {"icon": "⏸️", "level": "info", "text": text}
+
+
+def _plain(alertname: str) -> str:
+    """FailurePredicted -> failure predicted."""
+    out = "".join(f" {c.lower()}" if c.isupper() else c for c in alertname).strip()
+    return out or alertname
+
+
+@dataclass
+class _HostMemory:
+    status: str = "unknown"
+    healthy_since: float | None = None
+    in_incident: bool = False
+    failed: bool = False
+    fixed: bool = False
+
+
+@dataclass
+class EventLog:
+    """The feed. `update()` is called with every new snapshot; it remembers what it has already
+    reported, so each change is told exactly once."""
+
+    max_events: int = 200
+    events: deque = field(default_factory=deque)
+    _alerts: set = field(default_factory=set)
+    _actions: set = field(default_factory=set)
+    _hosts: dict = field(default_factory=dict)
+    _primed: bool = False
+
+    def add(self, entry: dict, host: str | None = None, ts: float | None = None) -> None:
+        self.events.appendleft({"ts": ts or time.time(), "host": host, **entry})
+        while len(self.events) > self.max_events:
+            self.events.pop()
+
+    def update(
+        self, hosts: dict[str, dict], alerts: list[dict], actions: list[dict], now: float
+    ) -> None:
+        # 1) alerts that started firing / cleared since the last snapshot
+        firing = {(a["alertname"], a.get("host"), a.get("failure_type")): a for a in alerts}
+        firing = {k: a for k, a in firing.items() if a["state"] == "firing"}
+        if self._primed:
+            for key in firing.keys() - self._alerts:
+                self.add(describe_alert(firing[key], True), firing[key].get("host"), now)
+            for name, host, ftype in self._alerts - firing.keys():
+                entry = {"alertname": name, "host": host, "failure_type": ftype, "kind": ""}
+                self.add(describe_alert(entry, False), host, now)
+        self._alerts = set(firing)
+
+        # 2) new remediation decisions (each one once; history is shown on first start)
+        for rec in sorted(actions, key=lambda r: r.get("ts", 0)):
+            key = (rec.get("ts"), rec.get("host"), rec.get("action"), rec.get("status"))
+            if key in self._actions:
+                continue
+            self._actions.add(key)
+            # "resolved" notifications are bookkeeping, not decisions; very old ones are history
+            if rec.get("status") == "resolved" or rec.get("ts", now) < now - HISTORY_S:
+                continue
+            self.add(describe_action(rec), rec.get("host"), rec.get("ts", now))
+            if rec.get("outcome") == "success" and rec.get("host") in self._hosts:
+                self._hosts[rec["host"]].fixed = True
+
+        # 3) server state changes: failed / healthy again (with the honest reason)
+        for host, info in hosts.items():
+            mem = self._hosts.setdefault(host, _HostMemory())
+            status = info["status"]
+            if status in ("at_risk", "failing"):
+                mem.in_incident, mem.healthy_since = True, None
+                if status == "failing" and not mem.failed:
+                    mem.failed = True
+                    if self._primed:
+                        text = f"{host_name(host)} has FAILED: {info['reason'].lower()}"
+                        self.add({"icon": "💥", "level": "critical", "text": text}, host, now)
+            elif status == "healthy" and mem.in_incident:
+                mem.healthy_since = mem.healthy_since or now
+                if now - mem.healthy_since >= HEALTHY_AGAIN_S:
+                    self.add(self._recovery_entry(host, mem), host, now)
+                    self._hosts[host] = _HostMemory(status="healthy")
+                    continue
+            mem.status = status
+        self._primed = True
+
+    @staticmethod
+    def _recovery_entry(host: str, mem: _HostMemory) -> dict:
+        who = host_name(host)
+        if mem.failed:
+            text = f"{who} has recovered and is healthy again"
+        elif mem.fixed:
+            text = f"{who} is safe again - the auto-fix PREVENTED the failure"
+        else:
+            text = f"{who} is healthy again - no failure happened"
+        return {"icon": "✅", "level": "ok", "text": text}
+
+    def latest(self, n: int = 40) -> list[dict]:
+        return list(self.events)[:n]
+
+
+def demo_entry(kind: str, scenario: str, target: str, minutes: float | None = None) -> dict:
+    """Feed entries for the demo buttons."""
+    who, what = host_name(target), failure_name(scenario)
+    if kind == "start":
+        text = f"Demo started: simulating {what} on {who} (builds up over {minutes:g} minutes)"
+        return {"icon": "🧪", "level": "info", "text": text}
+    if kind == "stop":
+        return {
+            "icon": "⏹️",
+            "level": "info",
+            "text": f"Demo stopped on {who}: the fault is removed",
+        }
+    return {"icon": "🏁", "level": "info", "text": f"Demo on {who} finished ({what})"}
+
+
+def pipeline_stage(
+    hosts: dict[str, dict], alerts: list[dict], actions: list[dict], now: float
+) -> int:
+    """How far along the 5-step story the system is right now (for the 'How it works' panel):
+    1 watching, 2 collecting (data flowing), 3 AI sees risk, 4 warning sent, 5 auto-fix taken."""
+    if any(now - a.get("ts", 0) < 300 for a in actions):
+        return 5
+    if any(a["kind"] == "predictive" and a["state"] == "firing" for a in alerts):
+        return 4
+    if any((h.get("risk") or 0) >= RISK_ALERT or h["status"] == "at_risk" for h in hosts.values()):
+        return 3
+    if any(h["status"] != "unknown" for h in hosts.values()):
+        return 2
+    return 1

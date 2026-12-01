@@ -1,0 +1,330 @@
+"""PMIMS Control Room - FastAPI app: one visual page that explains the live system.
+
+Every POLL_SECONDS it reads what the system already produces (nothing new is measured here):
+  * Prometheus   - server metrics, AI outputs (risk, forecast, anomaly, drift), alert states
+  * ml-service   - model version, most likely failure type per server
+  * remediation  - auto-fix decisions and the DRY-RUN / LIVE mode
+and turns it into a snapshot (`/api/state`) plus a plain-English event feed (story.py).
+The page (static/) polls the snapshot. The only write action is the demo buttons (demo.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from control_room import story
+from control_room.demo import SCENARIOS, TARGETS, DemoError, DemoRunner
+
+PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://prometheus:9090")
+ML_URL = os.getenv("ML_URL", "http://ml-service:8000")
+REMEDIATION_URL = os.getenv("REMEDIATION_URL", "http://remediation-service:8000")
+GRAFANA_URL = os.getenv("GRAFANA_URL", "http://grafana:3000")
+POLL_SECONDS = float(os.getenv("POLL_SECONDS", "3"))
+HOSTS = [h for h in os.getenv("HOSTS", "target-1,target-2").split(",") if h]
+WORKDIR = Path(os.getenv("WORKDIR", "/work"))
+HERE = Path(__file__).parent
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("control_room")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# Per-host instant queries (all exist already: recording rules + ML service gauges).
+QUERIES = {
+    "cpu": "pmims:cpu_utilisation:ratio",
+    "memory": "pmims:memory_utilisation:ratio",
+    "disk": "pmims:disk_utilisation:ratio",
+    "app_up": "pmims:app_up",
+    "req_rate": "pmims:http_requests:rate1m",
+    "error_ratio": "pmims:http_error_ratio:rate1m",
+    "latency_p95": "pmims:http_latency_p95:seconds",
+    "risk": 'pmims_failure_probability{failure_type="any"}',
+    "anomaly": "pmims_anomaly_score",
+    "drift": "max by (host) (pmims_ml_drift)",
+    "tte_disk_h": 'pmims_time_to_exhaustion_hours{resource="disk"}',
+    "tte_memory_h": 'pmims_time_to_exhaustion_hours{resource="memory"}',
+}
+HISTORY = {  # small charts on the server cards: last 30 minutes
+    "risk": 'pmims_failure_probability{failure_type="any"}',
+    "disk": "pmims:disk_utilisation:ratio",
+    "memory": "pmims:memory_utilisation:ratio",
+    "cpu": "pmims:cpu_utilisation:ratio",
+}
+SHOW_FORECAST_BELOW_H = 24  # "full in ..." is only shown when it is within a day
+
+
+def normalise_alerts(raw: list[dict]) -> list[dict]:
+    out = []
+    for a in raw:
+        labels, ann = a.get("labels", {}), a.get("annotations", {})
+        out.append(
+            {
+                "alertname": labels.get("alertname", ""),
+                "host": labels.get("host"),
+                "failure_type": labels.get("failure_type"),
+                "resource": labels.get("resource"),
+                "kind": labels.get("kind", ""),
+                "severity": labels.get("severity", ""),
+                "state": a.get("state", ""),
+                "summary": ann.get("summary", ""),
+                "confidence": ann.get("confidence", ""),
+                "predicted_time": ann.get("predicted_time", ""),
+                "suggested_action": ann.get("suggested_action", ""),
+                "active_at": a.get("activeAt"),
+            }
+        )
+    return out
+
+
+def host_metrics(values: dict[str, dict[str, float]], host: str, prediction: dict) -> dict:
+    """Everything the server card needs for one host."""
+    m = {key: by_host.get(host) for key, by_host in values.items()}
+    for resource in ("disk", "memory"):
+        hours = m.pop(f"tte_{resource}_h")
+        m[f"tte_{resource}_min"] = (
+            round(hours * 60, 1) if hours is not None and hours < SHOW_FORECAST_BELOW_H else None
+        )
+    probs = prediction.get("failure_probability", {})
+    likely = prediction.get("most_likely_failure")
+    m["likely"] = likely
+    m["likely_text"] = story.failure_name(likely) if likely else None
+    m["likely_probability"] = probs.get(likely) if likely else None
+    m["drift_signal"] = (prediction.get("drift") or {}).get("signal")
+    return m
+
+
+class Collector:
+    """Polls the sources and keeps the latest snapshot + the event feed in memory."""
+
+    def __init__(self, demo: DemoRunner) -> None:
+        self.demo = demo
+        self.log = story.EventLog()
+        self.snapshot: dict = {"ready": False}
+        self.history: dict = {}
+        self.sources: dict[str, bool] = {}
+        self._demo_announced_end = True
+        self._last_history = 0.0
+
+    async def _get(self, client: httpx.AsyncClient, source: str, url: str, **params):
+        try:
+            resp = await client.get(url, params=params or None, timeout=8)
+            resp.raise_for_status()
+            self.sources[source] = True
+            return resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            if self.sources.get(source, True):
+                logger.warning("%s not reachable: %s", source, exc)
+            self.sources[source] = False
+            return None
+
+    async def _instant(self, client, expr: str) -> dict[str, float]:
+        body = await self._get(client, "prometheus", f"{PROMETHEUS_URL}/api/v1/query", query=expr)
+        result = (body or {}).get("data", {}).get("result", [])
+        return {
+            r["metric"].get("host"): float(r["value"][1]) for r in result if "host" in r["metric"]
+        }
+
+    async def _range(self, client, expr: str, now: float) -> dict[str, list]:
+        body = await self._get(
+            client,
+            "prometheus",
+            f"{PROMETHEUS_URL}/api/v1/query_range",
+            query=expr,
+            start=now - 1800,
+            end=now,
+            step=30,
+        )
+        result = (body or {}).get("data", {}).get("result", [])
+        return {
+            r["metric"]["host"]: [[float(t), round(float(v), 4)] for t, v in r["values"]]
+            for r in result
+            if "host" in r["metric"]
+        }
+
+    async def poll(self, client: httpx.AsyncClient) -> None:
+        now = time.time()
+        keys = list(QUERIES)
+        results = await asyncio.gather(*(self._instant(client, QUERIES[k]) for k in keys))
+        values = dict(zip(keys, results, strict=True))
+        alerts_body, predictions, ml_health, rem_health, actions = await asyncio.gather(
+            self._get(client, "prometheus", f"{PROMETHEUS_URL}/api/v1/alerts"),
+            self._get(client, "ml", f"{ML_URL}/predictions"),
+            self._get(client, "ml", f"{ML_URL}/health"),
+            self._get(client, "remediation", f"{REMEDIATION_URL}/health"),
+            self._get(client, "remediation", f"{REMEDIATION_URL}/actions", limit=50),
+        )
+        alerts = normalise_alerts((alerts_body or {}).get("data", {}).get("alerts", []))
+        predictions = predictions or {}
+        actions = actions if isinstance(actions, list) else []
+
+        hosts = {}
+        for host in HOSTS:
+            m = host_metrics(values, host, predictions.get(host, {}))
+            mine = [a for a in alerts if a["host"] == host]
+            m["status"], m["reason"] = story.host_status(m, mine)
+            m["name"] = story.host_name(host)
+            m["id"] = host
+            hosts[host] = m
+
+        self._track_demo(now)
+        self.log.update(hosts, alerts, actions, now)
+
+        if now - self._last_history >= 15:
+            names = list(HISTORY)
+            series = await asyncio.gather(*(self._range(client, HISTORY[n], now) for n in names))
+            self.history = dict(zip(names, series, strict=True))
+            self._last_history = now
+
+        statuses = [h["status"] for h in hosts.values()]
+        self.snapshot = {
+            "ready": True,
+            "time": now,
+            "system": system_summary(hosts),
+            "hosts": [hosts[h] for h in HOSTS],
+            "alerts": [a for a in alerts if a["state"] in ("firing", "pending")],
+            "model": {
+                "loaded": bool((ml_health or {}).get("models_loaded")),
+                "version": (ml_health or {}).get("model_version"),
+                "source": (ml_health or {}).get("model_source"),
+            },
+            "remediation": {
+                "reachable": rem_health is not None,
+                "dry_run": (rem_health or {}).get("dry_run", True),
+                "actions_total": len(actions),
+            },
+            "stage": story.pipeline_stage(hosts, alerts, actions, now),
+            "demo": self.demo.status(),
+            "events": self.log.latest(),
+            "sources": dict(self.sources),
+            "counts": {s: statuses.count(s) for s in ("healthy", "at_risk", "failing")},
+        }
+
+    def _track_demo(self, now: float) -> None:
+        status = self.demo.status()
+        if status.get("running") or self._demo_announced_end or not status.get("scenario"):
+            return
+        kind = "stop" if status.get("stopped_by_user") else "end"
+        self.log.add(
+            story.demo_entry(kind, status["scenario"], status["target"]), status["target"], now
+        )
+        self._demo_announced_end = True
+
+    def demo_started(self, scenario: str, target: str) -> None:
+        entry = story.demo_entry("start", scenario, target, self.demo.ramp_minutes)
+        self.log.add(entry, target)
+        self._demo_announced_end = False
+
+
+def system_summary(hosts: dict[str, dict]) -> dict:
+    by = {
+        s: [h["name"] for h in hosts.values() if h["status"] == s] for s in ("failing", "at_risk")
+    }
+    if by["failing"]:
+        return {"status": "failing", "text": f"{' and '.join(by['failing'])} failed"}
+    if by["at_risk"]:
+        return {"status": "at_risk", "text": f"AI warning for {' and '.join(by['at_risk'])}"}
+    if all(h["status"] == "unknown" for h in hosts.values()):
+        return {"status": "unknown", "text": "Waiting for data..."}
+    return {"status": "healthy", "text": "All systems healthy"}
+
+
+DEMO = DemoRunner(
+    WORKDIR,
+    enabled=os.getenv("DEMO_ENABLED", "false").lower() == "true",
+    ramp_minutes=float(os.getenv("DEMO_RAMP_MINUTES", "10")),
+    prometheus=PROMETHEUS_URL,
+    grafana=GRAFANA_URL,
+)
+COLLECTOR = Collector(DEMO)
+
+
+async def background_loop() -> None:
+    async with httpx.AsyncClient() as client:
+        while True:
+            try:
+                await COLLECTOR.poll(client)
+            except Exception:  # noqa: BLE001 - keep the page alive; log and retry
+                logger.exception("poll failed")
+            await asyncio.sleep(POLL_SECONDS)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task = asyncio.create_task(background_loop())
+    yield
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+app = FastAPI(title="PMIMS Control Room", lifespan=lifespan)
+
+
+class DemoRequest(BaseModel):
+    scenario: str
+    target: str
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok", "ready": COLLECTOR.snapshot.get("ready", False)}
+
+
+@app.get("/api/state")
+def state() -> dict:
+    return COLLECTOR.snapshot
+
+
+@app.get("/api/history")
+def history() -> dict:
+    return COLLECTOR.history
+
+
+@app.get("/api/results")
+def results() -> dict:
+    return json.loads((HERE / "results.json").read_text(encoding="utf-8"))
+
+
+@app.get("/api/demo/options")
+def demo_options() -> dict:
+    return {
+        "enabled": DEMO.enabled,
+        "ramp_minutes": DEMO.ramp_minutes,
+        "scenarios": SCENARIOS,
+        "targets": {t: story.host_name(t) for t in TARGETS},
+    }
+
+
+@app.post("/api/demo")
+def demo_start(req: DemoRequest) -> dict:
+    try:
+        status = DEMO.start(req.scenario, req.target)
+    except DemoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    COLLECTOR.demo_started(req.scenario, req.target)
+    return status
+
+
+@app.post("/api/demo/stop")
+def demo_stop() -> dict:
+    return {"stopped": DEMO.stop(), "demo": DEMO.status()}
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(HERE / "static" / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")

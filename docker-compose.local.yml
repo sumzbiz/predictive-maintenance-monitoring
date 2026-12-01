@@ -272,6 +272,34 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  # ------------------------------------------------------------------
+  # Control Room: the visual, plain-English page for demos (http://localhost:8090)
+  # ------------------------------------------------------------------
+  control-room:
+    build: ./services/control-room
+    image: pmims/control-room:local
+    container_name: pmims-control-room
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      ML_URL: http://ml-service:8000
+      REMEDIATION_URL: http://remediation-service:8000
+      GRAFANA_URL: http://grafana:3000
+      DEMO_ENABLED: "true"        # the "Try it" buttons; never enabled outside the local lab
+      DEMO_RAMP_MINUTES: "10"
+    # LOCAL LAB ONLY, like chaos-runner: the demo buttons run chaos/run.py, which drives the
+    # simulated hosts through the Docker socket (root in the container). The scenarios and
+    # targets come from fixed tables (control_room/demo.py); no user text reaches a command.
+    user: "0:0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/work:ro                # chaos tooling (read-only)
+      - ./data:/work/data          # demo labels + log (excluded from training)
+    depends_on: [prometheus, ml-service, remediation-service]
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:8090:8000"]
+    restart: unless-stopped
+    logging: *default-logging
+
 volumes:
   remediation-logs:
   # Each simulated host's "disk": a size-limited tmpfs, shared by its app (writes) and its

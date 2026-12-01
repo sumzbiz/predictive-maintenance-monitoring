@@ -31,7 +31,7 @@ plt.rcParams["figure.dpi"] = 100
 metrics_raw = training.load_metrics(REPO / "data" / "raw")
 episodes = load_episodes(REPO / "data" / "labels" / "chaos_events.jsonl")
 # Smoke / end-to-end tests are not part of the dataset: their windows are dropped.
-excluded = [e for f in ("smoke_events.jsonl", "e2e_events.jsonl")
+excluded = [e for f in ("smoke_events.jsonl", "e2e_events.jsonl", "demo_events.jsonl")
             for e in load_episodes(REPO / "data" / "labels" / f)]
 cfg = training.TrainConfig()
 frame = training.prepare(metrics_raw, episodes, cfg, excluded)

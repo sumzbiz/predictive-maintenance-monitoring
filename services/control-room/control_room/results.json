@@ -1,0 +1,33 @@
+{
+  "_comment": "Measured results shown on the Control Room. Every number is copied from docs/RESULTS.md (section in 'source'); nothing here is estimated.",
+  "headline": {
+    "predicted": "12 / 12",
+    "predicted_text": "real server failures predicted BEFORE they happened",
+    "lead_min": 12.2,
+    "lead_text": "minutes of warning (median)",
+    "classic_text": "Old-style alarms went off AFTER every failure",
+    "source": "RESULTS.md section 4 (AWS, 12 episodes on EC2)"
+  },
+  "lead_by_failure": {
+    "source": "RESULTS.md section 4, per scenario (AWS). Positive = minutes BEFORE the failure.",
+    "rows": [
+      {"failure": "Disk filling up", "ai_min": 10.8, "classic_min": -0.8},
+      {"failure": "App crash", "ai_min": 12.5, "classic_min": -0.8},
+      {"failure": "CPU overload", "ai_min": 12.9, "classic_min": -4.8},
+      {"failure": "Memory leak", "ai_min": 11.8, "classic_min": null, "classic_note": "never fired"}
+    ]
+  },
+  "cards": [
+    {"value": "12 / 12", "label": "failures predicted on real cloud servers (AWS)", "source": "RESULTS.md 4"},
+    {"value": "0 / 12", "label": "caught in advance by classic threshold alarms", "source": "RESULTS.md 4"},
+    {"value": "2.5 min", "label": "from fault start to AI warning (classic: 17.5 min)", "source": "RESULTS.md 4 (MTTD)"},
+    {"value": "0", "label": "false AI alerts in 15.5 hours of normal running", "source": "RESULTS.md 4 (live check)"},
+    {"value": "96 %", "label": "accuracy score of the AI model (F1)", "source": "RESULTS.md 4"},
+    {"value": "-87 %", "label": "less alert noise after our improvement", "source": "RESULTS.md 5.1"}
+  ],
+  "tests": [
+    {"name": "Local end-to-end test (disk fills up)", "result": "warned 12.3 min before the failure", "source": "RESULTS.md 2"},
+    {"name": "Cloud end-to-end test (disk fills up)", "result": "warned 9.7 min before the failure", "source": "RESULTS.md 3"},
+    {"name": "Cloud live test (memory leak, unseen data)", "result": "warned 10.3 min before the failure", "source": "RESULTS.md 4"}
+  ]
+}

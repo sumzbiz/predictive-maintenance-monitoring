@@ -97,6 +97,36 @@ def test_audit_file_gets_one_line_per_decision(tmp_path, monkeypatch):
     assert [r["outcome"] for r in lines] == ["dry_run", "skipped"]
 
 
+def test_restart_keeps_history_and_cooldown_from_the_audit_file(tmp_path):
+    """A restart must not forget recent fixes: the /actions history comes back and the
+    cooldown still blocks a repeat (found when a container was recreated mid-test)."""
+    audit_file = tmp_path / "audit.jsonl"
+    now = main.time.time()
+    fix = {"ts": now - 60, "host": "target-1", "action": "clean_old_logs", "outcome": "success"}
+    skipped = {
+        "ts": now - 30,
+        "host": "target-1",
+        "action": "restart_container",
+        "outcome": "skipped",
+    }
+    # a power loss can leave NUL bytes and a half-written line behind
+    audit_file.write_bytes(
+        (json.dumps(fix) + "\n").encode()
+        + b"\x00" * 40
+        + (json.dumps(skipped) + '\n{"ts": 1').encode()
+    )
+    records = main.load_audit(str(audit_file))
+    assert [r["action"] for r in records] == ["clean_old_logs", "restart_container"]
+    main.restore_from_audit(records)
+    assert [r["action"] for r in TestClient(main.app).get("/actions").json()] == [
+        "restart_container",
+        "clean_old_logs",
+    ]
+    assert "cooldown" in main.GUARD.check("target-1", "clean_old_logs")  # still blocked
+    assert main.GUARD.check("target-1", "restart_container") is None  # skipped: not counted
+    assert main.load_audit(str(tmp_path / "missing.jsonl")) == []
+
+
 def test_live_mode_runs_the_executor(monkeypatch):
     calls = []
 
