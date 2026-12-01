@@ -77,3 +77,20 @@ def test_the_overlay_keeps_the_live_site_in_dry_run_by_default():
     # The tunnel and the prober publish no port on this PC.
     for service in ("cliens-tunnel", "cliens-blackbox"):
         assert "ports" not in compose["services"][service]
+
+
+def test_cliens_dashboard_only_uses_series_that_exist():
+    import json
+    import re
+
+    board = json.loads((ROOT / "monitoring/grafana/dashboards/cliens-website.json").read_text())
+    exprs = " ".join(t["expr"] for p in board["panels"] for t in p.get("targets", []))
+    recorded_here = recorded("recording-aws.yml", "recording-local.yml", "recording-app.yml")
+    for series in set(re.findall(r"\bcliens:[a-z_:0-9]+", exprs)):
+        assert series in recorded_here, series
+    # Raw CLIENS metrics come from the API's /metrics (Cliens-main/backend/app/core/metrics.py).
+    raw = set(re.findall(r"\bcls_[a-z_]+", exprs))
+    assert raw <= {
+        "cls_model_loaded", "cls_http_requests_total", "cls_http_request_duration_seconds_bucket",
+        "cls_upstream_request_duration_seconds_bucket",
+    }  # fmt: skip

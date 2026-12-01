@@ -342,9 +342,83 @@ def predictions() -> dict:
     )
 
 
+def cliens() -> dict:
+    """The real CLIENS website (docs/CLIENS.md): availability, routes, upstreams, AI state.
+
+    Only data while the CLIENS overlay runs (make cliens-up); empty otherwise.
+    """
+    h = 'host=~"$host"'
+    learning = [
+        {"type": "value", "options": {"0": {"text": "Learning", "color": "orange"}}},
+        {"type": "value", "options": {"1": {"text": "Trained", "color": "green"}}},
+    ]
+    up_down = [
+        {"type": "value", "options": {"0": {"text": "DOWN", "color": "red"}}},
+        {"type": "value", "options": {"1": {"text": "UP", "color": "green"}}},
+    ]
+    green_at_1 = [{"color": "red", "value": None}, {"color": "green", "value": 1}]
+    p95_route = "histogram_quantile(0.95, sum by (route, le) " + (
+        f"(rate(cls_http_request_duration_seconds_bucket{{{h}}}[5m])))"
+    )
+    requests = f"sum by (route) (rate(cls_http_requests_total{{{h}}}[5m]))"
+    panels = [
+        stat("Site (outside check)", f"min by (host) (probe_success{{{h}}})",
+             {"x": 0, "y": 0, "w": 4, "h": 4}, mappings=up_down, steps=green_at_1),
+        stat("API", f"pmims:app_up{{{h}}}", {"x": 4, "y": 0, "w": 4, "h": 4},
+             mappings=up_down, steps=green_at_1),
+        stat("AI model on this site", f"pmims_ml_host_trained{{{h}}}",
+             {"x": 8, "y": 0, "w": 4, "h": 4}, mappings=learning,
+             steps=[{"color": "orange", "value": None}, {"color": "green", "value": 1}]),
+        stat("Requests / s", f"pmims:http_requests:rate1m{{{h}}}",
+             {"x": 12, "y": 0, "w": 4, "h": 4}, unit="reqps"),
+        stat("p95 latency", f"pmims:http_latency_p95:seconds{{{h}}}",
+             {"x": 16, "y": 0, "w": 4, "h": 4}, unit="s", steps=red_amber_green(1, 5)),
+        stat("Scoring model loaded", f"cls_model_loaded{{{h}}}",
+             {"x": 20, "y": 0, "w": 4, "h": 4}, mappings=up_down, steps=green_at_1),
+        timeseries("Requests by route (5 min rate)",
+                   [target(requests, "{{route}}")],
+                   "reqps", {"x": 0, "y": 4, "w": 12, "h": 8},
+                   description="Route templates only: no IDs or coordinates are ever labels."),
+        timeseries("p95 latency by route",
+                   [target(p95_route, "{{route}}")],
+                   "s", {"x": 12, "y": 4, "w": 12, "h": 8}),
+        timeseries("Upstream calls failing (10 min)",
+                   [target(f"cliens:upstream_failure_ratio:rate10m{{{h}}}", "{{upstream}}")],
+                   "percentunit", {"x": 0, "y": 12, "w": 12, "h": 8}, max=1,
+                   thresholds=red_amber_green(0.2, 0.5),
+                   description="Sarvam (voice), Gemini, Earth Engine, map tiles, geocoding."),
+        timeseries("Upstream p95 latency",
+                   [target("histogram_quantile(0.95, sum by (upstream, le) "
+                           f"(rate(cls_upstream_request_duration_seconds_bucket{{{h}}}[10m])))",
+                           "{{upstream}}")],
+                   "s", {"x": 12, "y": 12, "w": 12, "h": 8}),
+        timeseries("Memory per container",
+                   [target(f"cliens:container_memory:bytes{{{h}}}", "{{host}} {{service}}")],
+                   "bytes", {"x": 0, "y": 20, "w": 12, "h": 8}),
+        timeseries("Host CPU / memory / disk (normalised)",
+                   [target(f"pmims:cpu_utilisation:ratio{{{h}}}", "{{host}} cpu", "A"),
+                    target(f"pmims:memory_utilisation:ratio{{{h}}}", "{{host}} memory", "B"),
+                    target(f"pmims:disk_utilisation:ratio{{{h}}}", "{{host}} disk", "C")],
+                   "percentunit", {"x": 12, "y": 20, "w": 12, "h": 8}, max=1,
+                   thresholds=red_amber_green(0.8, 0.95)),
+        timeseries("Failure probability, next 30 min (held back while learning)",
+                   [target(f'pmims_failure_probability{{{h}, failure_type="any"}}')],
+                   "percentunit", {"x": 0, "y": 28, "w": 12, "h": 8}, max=1,
+                   thresholds=red_amber_green(0.3, 0.5)),
+        timeseries("Outside check: response time",
+                   [target(f"probe_duration_seconds{{{h}}}", "{{instance}}")],
+                   "s", {"x": 12, "y": 28, "w": 12, "h": 8}),
+    ]  # fmt: skip
+    board = dashboard("cliens-website", "CLIENS website (real site)", panels, ["pmims", "cliens"])
+    variable = board["templating"]["list"][0]
+    query = 'label_values(pmims:app_up{host=~"cliens.*"}, host)'
+    variable["query"]["query"] = variable["definition"] = query
+    return board
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for board in (overview(), predictions()):
+    for board in (overview(), predictions(), cliens()):
         path = OUT_DIR / f"{board['uid']}.json"
         path.write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {path}")
