@@ -404,3 +404,14 @@ Goal: fix the two weaknesses the evaluation exposed, measured on the real datase
 4. Feed noise: "healthy again" lines after short risk blips that never became an alert. Fix: only
    a real warning or failure opens an incident in the feed (+ test).
 5. Running-incident text contradicted itself after the warning ("should warn..."). Fixed + test.
+
+## Control Room UI/UX + theme (2026-12-01)
+- Day theme (projector-friendly, high contrast) next to the Night cockpit theme; all colours are
+  tokens, the choice follows the OS setting until changed and is remembered per browser. Large
+  text mode. Guided 6-step tour with spotlight (keyboard: arrows, Esc, focus kept in the card).
+  "?" explanations, sticky section navigation with the current section highlighted, live
+  indicator, toasts for demo start/stop, Stop button in the demo banner, dial scale 0/50/100.
+- Found while testing: the browser served the old stylesheet with the new page (no cache
+  headers) - the page looked broken after an update. Fix: `Cache-Control: no-cache` for the page
+  and its files (+ test). Tour card covered the section it explained - now placed beside it.
+- Checked in Chrome: both themes, large text, tour steps 1-4 by keyboard, tips, no console errors.
