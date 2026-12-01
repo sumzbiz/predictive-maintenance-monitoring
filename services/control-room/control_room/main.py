@@ -103,6 +103,8 @@ def host_metrics(values: dict[str, dict[str, float]], host: str, prediction: dic
     m["likely_text"] = story.failure_name(likely) if likely else None
     m["likely_probability"] = probs.get(likely) if likely else None
     m["drift_signal"] = (prediction.get("drift") or {}).get("signal")
+    # False for a host the models never saw (e.g. a newly added website): its risk is held back
+    m["trained"] = prediction.get("trained_on_host")
     return m
 
 
@@ -171,7 +173,10 @@ class Collector:
         )
         alerts = normalise_alerts((alerts_body or {}).get("data", {}).get("alerts", []))
         predictions = predictions or {}
+        untrained = {h for h, p in predictions.items() if p.get("trained_on_host") is False}
+        alerts = story.held_back(alerts, untrained)
         actions = actions if isinstance(actions, list) else []
+        actions = [r for r in actions if r.get("alertname") not in story.BOOKKEEPING_ALERTS]
 
         hosts = {}
         for host in HOSTS:

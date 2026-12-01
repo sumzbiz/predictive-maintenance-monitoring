@@ -58,3 +58,8 @@ services:
       # The live website is never changed automatically until its owner approves:
       # set CLIENS_FORCE_DRY_RUN_HOSTS= (empty) in .env only after that approval.
       FORCE_DRY_RUN_HOSTS: "${CLIENS_FORCE_DRY_RUN_HOSTS-cliens}"
+
+  control-room:
+    environment:
+      # The CLIENS website gets its own board next to PMIMS's two servers.
+      HOSTS: "${CLIENS_CONTROL_ROOM_HOSTS:-target-1,target-2,cliens}"

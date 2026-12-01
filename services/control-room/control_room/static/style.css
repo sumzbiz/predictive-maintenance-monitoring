@@ -148,9 +148,16 @@ main { padding: 14px 22px 22px; }
     "s1   s2   log"
     "inc  inc  console";
 }
+/* three boards (PMIMS + the CLIENS website): one more board column, same rows */
+.live-grid--3 {
+  grid-template-columns: 1fr 1fr 1fr minmax(300px, 0.8fr);
+  grid-template-areas:
+    "pipe pipe pipe log"
+    "s1   s2   s3   log"
+    "inc  inc  inc  console";
+}
 .pipeline { grid-area: pipe; }
-#srv-target-1 { grid-area: s1; }
-#srv-target-2 { grid-area: s2; }
+/* board areas (s1, s2, s3) are set by app.js in host order */
 .log { grid-area: log; display: flex; flex-direction: column; }
 .incident { grid-area: inc; }
 .console { grid-area: console; }
@@ -163,6 +170,9 @@ main { padding: 14px 22px 22px; }
   body.one-screen .live-grid { height: 100%; gap: 10px; grid-template-rows: auto minmax(0, 1fr) auto; }
   body.one-screen .srv { overflow: hidden; }
   body.one-screen .console__intro { display: none; }
+  /* three boards: the right column is narrower, so the test buttons keep only icon + name
+     (the description stays in each button's tooltip) and the boards keep their height */
+  body.one-screen .live-grid--3 .scenario__what { display: none; }
   body.one-screen .trace figcaption { display: none; }
   body.one-screen .trace svg { min-height: 0; }
   body.one-screen .srv__foot:not(.srv__foot--warn) { display: none; }
@@ -220,6 +230,7 @@ main { padding: 14px 22px 22px; }
 }
 .seg-scale { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 0.68rem; color: var(--muted); }
 
+.srv--learning .risk__num { color: var(--muted); }
 .likely { margin: 0; font-size: 0.86rem; }
 .likely:empty { display: none; }
 .likely strong { color: var(--accent); }
@@ -426,12 +437,13 @@ body.one-screen .foot { display: none; }
 /* ---------- smaller screens: normal scrolling page ---------- */
 @media (max-width: 1199px) {
   .live-grid { grid-template-columns: 1fr 1fr; grid-template-areas: "pipe pipe" "s1 s2" "inc inc" "log console"; }
+  .live-grid--3 { grid-template-areas: "pipe pipe" "s1 s2" "s3 ." "inc inc" "log console"; }
 }
 @media (max-width: 860px) {
   .topbar { grid-template-columns: 1fr; }
   .verdict, .clocks { justify-self: start; justify-content: flex-start; }
   .clock { text-align: left; }
-  .live-grid { grid-template-columns: 1fr; grid-template-areas: "pipe" "s1" "s2" "inc" "console" "log"; }
+  .live-grid, .live-grid--3 { grid-template-columns: 1fr; grid-template-areas: "pipe" "s1" "s2" "s3" "inc" "console" "log"; }
   .pipeline { flex-direction: column; align-items: stretch; }
   .steps { flex-direction: column; }
   .incident { grid-template-columns: 1fr; }

@@ -306,3 +306,55 @@ def test_host_metrics_hides_far_forecasts():
     m = main.host_metrics(values, "target-1", {"most_likely_failure": "disk_fill"})
     assert m["tte_disk_min"] == 12.0 and m["tte_memory_min"] is None
     assert m["likely_text"] == "a full disk"
+
+
+# ---------------------------------------------------------------- CLIENS (a real website)
+def test_untrained_host_shows_no_ai_risk_but_keeps_checks_and_forecasts():
+    learning = {**HEALTHY, "risk": 0.69, "trained": False}
+    status, reason = story.host_status(learning, [])
+    assert status == "healthy" and "still learning" in reason
+    # Classic alarms and the trend forecast still count for it.
+    assert story.host_status({**learning, "app_up": 0}, [])[0] == "failing"
+    assert story.host_status({**learning, "tte_disk_min": 20}, [])[0] == "at_risk"
+    assert story.host_status({**HEALTHY, "risk": 0.69, "trained": True}, [])[0] == "at_risk"
+
+
+def test_alerts_held_back_by_alertmanager_are_not_shown():
+    alerts = [
+        alert(host="cliens"),  # FailurePredicted: inhibited for an untrained host
+        alert(name="AnomalyDetected", host="cliens", failure_type="unknown"),
+        alert(name="ResourceExhaustionPredicted", host="cliens"),  # forecast: kept
+        alert(host="target-1"),  # trained host: kept
+    ]
+    kept = story.held_back(alerts, {"cliens"})
+    assert [(a["alertname"], a["host"]) for a in kept] == [
+        ("ResourceExhaustionPredicted", "cliens"),
+        ("FailurePredicted", "target-1"),
+    ]
+
+
+def test_cliens_hosts_have_plain_names_and_a_learning_sentence():
+    assert story.host_name("cliens") == "CLIENS website"
+    assert story.host_name("cliens-local") == "CLIENS test copy"
+    entry = story.describe_alert(
+        alert(name="ModelNotTrainedForHost", host="cliens", kind="meta"), True
+    )
+    assert "has not learnt CLIENS website yet" in entry["text"]
+
+
+def test_host_metrics_passes_the_trained_flag_through():
+    from control_room import main
+
+    values = {k: {} for k in main.QUERIES}
+    assert main.host_metrics(values, "cliens", {"trained_on_host": False})["trained"] is False
+    assert main.host_metrics(values, "target-1", {})["trained"] is None  # no model loaded
+
+
+def test_pipeline_ignores_the_held_back_risk_of_an_untrained_host():
+    hosts = {
+        "target-1": {"status": "healthy", "risk": 0.05, "trained": True},
+        "cliens": {"status": "healthy", "risk": 0.74, "trained": False},
+    }
+    assert story.pipeline_stage(hosts, [], [], now=1000.0) == 2
+    hosts["target-1"]["risk"] = 0.6
+    assert story.pipeline_stage(hosts, [], [], now=1000.0) == 3

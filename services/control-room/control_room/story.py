@@ -14,7 +14,19 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
-HOST_NAMES = {"target-1": "Server 1", "target-2": "Server 2"}
+HOST_NAMES = {
+    "target-1": "Server 1",
+    "target-2": "Server 2",
+    "cliens": "CLIENS website",  # the real site on AWS (docs/CLIENS.md)
+    "cliens-local": "CLIENS test copy",  # its local production copy, for failure tests
+}
+# Alerts Alertmanager holds back for a host the models were never trained on (the
+# ModelNotTrainedForHost inhibit rule); the Control Room mirrors that, so it never shows a
+# warning nobody was sent.
+HELD_BACK_WHEN_UNTRAINED = {"FailurePredicted", "AnomalyDetected"}
+# Info-only alerts the remediation service records as "notify only" although nobody is
+# notified (severity info): bookkeeping, not decisions, so they are not shown as actions.
+BOOKKEEPING_ALERTS = {"ModelNotTrainedForHost"}
 FAILURE_NAMES = {
     "disk_fill": "a full disk",
     "memory_leak": "running out of memory",
@@ -33,6 +45,7 @@ ENDED_NAMES = {  # "<server>: ... has ended"
     "ResourceExhaustionPredicted": "the forecast warning",
     "AnomalyDetected": "the unusual behaviour",
     "ModelDriftDetected": "the data mismatch",
+    "ModelNotTrainedForHost": "the learning period",
     "DiskFull": "the disk-full alarm",
     "MemoryExhausted": "the out-of-memory alarm",
     "CpuSaturated": "the CPU alarm",
@@ -54,10 +67,20 @@ def failure_name(failure_type: str | None) -> str:
     )
 
 
+def held_back(alerts: list[dict], untrained: set[str]) -> list[dict]:
+    """The alerts without those Alertmanager inhibits for hosts the models never saw."""
+    return [
+        a
+        for a in alerts
+        if not (a.get("host") in untrained and a["alertname"] in HELD_BACK_WHEN_UNTRAINED)
+    ]
+
+
 def host_status(m: dict, alerts: list[dict]) -> tuple[str, str]:
     """(status, reason) for one server from its metrics `m` and the alerts about it."""
     if m.get("app_up") is None and m.get("cpu") is None:
         return "unknown", "No data from this server yet"
+    learning = m.get("trained") is False  # the classifier's risk is not trusted here yet
     reactive = [a for a in alerts if a["kind"] == "reactive" and a["state"] == "firing"]
     if m.get("app_up") == 0:
         return "failing", "The app is down"
@@ -70,11 +93,13 @@ def host_status(m: dict, alerts: list[dict]) -> tuple[str, str]:
     predictive = [a for a in alerts if a["kind"] == "predictive" and a["state"] == "firing"]
     if predictive:
         return "at_risk", f"AI warning: {failure_name(predictive[0]['failure_type'])} is coming"
-    if (m.get("risk") or 0) >= RISK_ALERT:
+    if not learning and (m.get("risk") or 0) >= RISK_ALERT:
         return "at_risk", "Risk is rising - the AI is watching closely"
     tte = [v for v in (m.get("tte_disk_min"), m.get("tte_memory_min")) if v is not None]
     if tte and min(tte) < 60:
         return "at_risk", "A resource will run out within the hour"
+    if learning:
+        return "healthy", "Normal - the AI is still learning this site"
     return "healthy", "Everything looks normal"
 
 
@@ -101,6 +126,12 @@ def describe_alert(alert: dict, started: bool) -> dict:
             f"{who} no longer looks like the data the AI learnt from - its AI warnings are paused"
         )
         return {"icon": "🧭", "level": "warning", "text": text}
+    if name == "ModelNotTrainedForHost":
+        text = (
+            f"The AI has not learnt {who} yet: its AI warnings are held back,"
+            " forecasts and outside checks are on"
+        )
+        return {"icon": "📚", "level": "info", "text": text}
     if name == "PredictionsStale":
         return {"icon": "⚠️", "level": "warning", "text": "The AI has stopped producing predictions"}
     if alert["kind"] == "reactive":
@@ -254,7 +285,10 @@ def pipeline_stage(
         return 5
     if any(a["kind"] == "predictive" and a["state"] == "firing" for a in alerts):
         return 4
-    if any((h.get("risk") or 0) >= RISK_ALERT or h["status"] == "at_risk" for h in hosts.values()):
+    trusted = [h for h in hosts.values() if h.get("trained") is not False]  # held-back risk
+    if any((h.get("risk") or 0) >= RISK_ALERT for h in trusted) or any(
+        h["status"] == "at_risk" for h in hosts.values()
+    ):
         return 3
     if any(h["status"] != "unknown" for h in hosts.values()):
         return 2
