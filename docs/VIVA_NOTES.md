@@ -118,6 +118,50 @@ and adds no heavy dependency to a 2 GB server.
 Anomaly ≠ failure: unusual but harmless behaviour is common. It is an `info` alert
 (notify-only); actions are driven by the supervised classifier and the forecast.
 
+### Questions about the real website (CLIENS, docs/CLIENS.md)
+
+**Q: How does a monitoring system on your PC reach a production server without opening ports?**
+AWS Systems Manager port forwarding. The SSM agent on the instance keeps an outbound
+connection to AWS; the tunnel container asks SSM (IAM-authenticated) to forward to
+127.0.0.1:9180 on the instance, where a small gateway serves the three metric endpoints. The
+security group is unchanged, nothing listens on a public port, and `/metrics` from the
+internet just returns the web page because the public proxy forwards only `/api/*`.
+
+**Q: Your model reported an 85 % failure risk for a healthy site. Is the model broken?**
+No - it was used outside its training data. It learnt "normal" from PMIMS's servers, whose disks
+were nearly empty; CLIENS's disk is normally 44 % full and looks like a filling disk to it.
+That is exactly why a model must never be trusted on a host it has not seen: the ML service
+publishes `pmims_ml_host_trained`, and until it is 1, Alertmanager inhibits the classifier and
+anomaly alerts for that host. The trend forecast and the outside checks need no training data
+and stay active. The fix is retraining with the site's own normal data.
+
+**Q: How do you make sure an automatic fix can never damage the live site?**
+Six layers: a fixed allowlist of commands that never touch the database, its volume or the code;
+the action chosen from `failure_type` by a table, never from alert text; the instance found
+only by CLIENS's own tag; a cooldown and an hourly limit restored from the audit log after a
+restart; every decision audited; and `FORCE_DRY_RUN_HOSTS`, which keeps the live site in
+dry-run even if someone sets PMIMS's global `DRY_RUN=false` for a demo.
+
+**Q: Why did you not run chaos experiments on the real site?**
+It is a real website, and its owner decided that failures are only caused on a local
+production copy. The copy is built from the same Dockerfile and compose file; its API container is capped
+like the t3.small (2 vCPU, 1.7 GB) before each test, so the failure shapes are comparable.
+Disk fill is not run locally because the copy's disk is Docker Desktop's own, shared with
+other projects.
+
+**Q: Why are CLIENS's crash tests excluded from training?**
+CLIENS has no fault switch, so its crash is sudden: normal data, then the process stops. Nothing
+in the data announces it, so labelling those minutes "a crash is coming" would teach the model
+that normal data predicts a crash - a false-alarm generator. Those episodes measure the
+reactive path instead (detection time and the automatic restart).
+
+**Q: Did watching the real site find anything real?**
+Yes. A redeploy left the home page returning 404 for about 1-2 minutes while the API was fine:
+the deploy script deleted and recreated the folder that the running web container
+bind-mounts. It was fixed and the fix verified on the next redeploy. It also showed a gap in
+our own checks - the readiness endpoint stayed 200 - so the outside probe now checks the home
+page too.
+
 ## 3. Limitations (be honest)
 
 * Small datasets: 8 failure episodes locally (2 per type); numbers have wide uncertainty.
