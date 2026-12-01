@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Train a PMIMS model that also knows CLIENS, and report PMIMS and CLIENS separately.
+
+Same pipeline as services/ml-service/train.py (features, labels, timeline cross-validation,
+evaluation, final fit), with two extra data sources (docs/CLIENS.md):
+
+  * data/cliens/raw/*.csv + data/labels/cliens_events.jsonl - the failure tests on the CLIENS
+    local production copy (host cliens-local) and, in the same time range, the live site's
+    normal behaviour (host cliens, no failures - never tested there)
+  * PMIMS's own dataset (data/raw + data/labels/chaos_events.jsonl), unchanged
+
+The metrics are reported for all data and for each group of hosts, so it is visible whether
+adding CLIENS made the model worse on PMIMS's own servers. Promotion (--promote) goes
+through train.py's unchanged rule: only if the overall F1 beats the production model.
+
+  .venv/bin/python scripts/cliens_train.py                 # evaluate, save a candidate
+  .venv/bin/python scripts/cliens_train.py --promote       # + MLflow, promote only if better
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pandas as pd
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "services" / "ml-service"))
+
+import train  # noqa: E402 - services/ml-service/train.py (promotion rule, MLflow logging)
+from ml_service import training  # noqa: E402
+from ml_service.labels import load_episodes  # noqa: E402
+
+GROUPS = {"pmims": ("target-1", "target-2"), "cliens": ("cliens", "cliens-local")}
+# CLIENS has no fault switch, so its service crash is SUDDEN: minutes of normal data, then the
+# API stops. Labelling those minutes "a crash is coming" would teach the classifier that normal
+# data predicts a crash (= false alarms). These episodes measure the reactive path (detection,
+# restart) and are excluded from training like the smoke/end-to-end tests.
+SUDDEN = {("cliens-local", "service_crash")}
+SHOWN = [  # the numbers worth reading side by side (all are in the saved reports)
+    "precision", "recall", "f1", "false_alarm_rate", "type_accuracy", "ml_episodes",
+    "ml_detection_rate", "ml_lead_time_median_min", "classic_lead_time_median_min",
+    "ml_false_alarms_per_hour", "ml_alert_min_while_healthy_per_hour", "normal_hours",
+]  # fmt: skip
+
+
+def load_all(raw_dirs: list[Path]) -> pd.DataFrame:
+    frames = [training.load_metrics(d) for d in raw_dirs if any(d.glob("metrics_*.csv"))]
+    df = pd.concat(frames, ignore_index=True)
+    return df.drop_duplicates(["timestamp", "host"]).sort_values(["host", "timestamp"])
+
+
+def evaluate_group(frame, oof, episodes, cfg, excluded, hosts) -> dict[str, float]:
+    sub = frame[frame["host"].isin(hosts)]
+    if sub.empty:
+        return {}
+    sub_oof = oof[oof.index.isin(sub.index)]
+    mine = [e for e in episodes if e.host in hosts]
+    metrics, _ = training.evaluate(
+        sub, sub_oof, mine, cfg, [e for e in excluded if e.host in hosts]
+    )
+    return metrics
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--raw-dirs", type=Path, nargs="+",
+                        default=[REPO / "data/raw", REPO / "data/cliens/raw"])  # fmt: skip
+    parser.add_argument("--labels", type=Path, nargs="+",
+                        default=[REPO / "data/labels/chaos_events.jsonl",
+                                 REPO / "data/labels/cliens_events.jsonl"])  # fmt: skip
+    parser.add_argument("--exclude-labels", type=Path, nargs="*",
+                        default=[REPO / "data/labels/smoke_events.jsonl",
+                                 REPO / "data/labels/e2e_events.jsonl",
+                                 REPO / "data/labels/demo_events.jsonl"])  # fmt: skip
+    parser.add_argument("--models-dir", type=Path, default=REPO / "data/cliens/models")
+    parser.add_argument("--mlflow-uri", default="http://localhost:5000")
+    parser.add_argument("--promote", action="store_true", help="log to MLflow + promotion rule")
+    args = parser.parse_args(argv)
+
+    cfg = training.TrainConfig()
+    every = [ep for path in args.labels for ep in load_episodes(path)]
+    episodes = [ep for ep in every if (ep.host, ep.scenario) not in SUDDEN]
+    excluded = [ep for path in args.exclude_labels for ep in load_episodes(path)]
+    excluded += [ep for ep in every if (ep.host, ep.scenario) in SUDDEN]
+    metrics_df = load_all(args.raw_dirs)
+    hosts = sorted(metrics_df["host"].unique())
+    print(f"hosts: {hosts}; episodes: {len(episodes)}; excluded tests: {len(excluded)}")
+
+    frame = training.prepare(metrics_df, episodes, cfg, excluded)
+    oof = training.cross_validate_timeline(frame, cfg)
+    overall, details = training.evaluate(frame, oof, episodes, cfg, excluded)
+    by_group = {
+        name: evaluate_group(frame, oof, episodes, cfg, excluded, members)
+        for name, members in GROUPS.items()
+    }
+
+    print(f"\n{'metric':40} {'all':>9} {'pmims':>9} {'cliens':>9}")
+    for key in SHOWN:
+        cells = [overall.get(key)] + [by_group[g].get(key) for g in GROUPS]
+        print(f"{key:40} " + " ".join("        -" if v is None else f"{v:9.3f}" for v in cells))
+
+    version = time.strftime("%Y%m%d-%H%M%S")
+    bundle = training.fit_bundle(frame, cfg, version=version)
+    bundle.metrics = overall
+    report_dir = REPO / "data" / "eval" / f"{version}-cliens"
+    train.write_reports(report_dir, overall, details, training.feature_importances(bundle))
+    (report_dir / "metrics_by_group.json").write_text(
+        json.dumps(by_group, indent=2, sort_keys=True)
+    )
+    args.models_dir.mkdir(parents=True, exist_ok=True)
+    bundle.save(args.models_dir / "candidate.joblib")
+    print(
+        f"\nanomaly models for hosts: {sorted(k for k in bundle.anomaly_models if k != '_global')}"
+    )
+    print(f"reports: {report_dir}")
+
+    if args.promote:
+        import mlflow
+
+        mlflow.set_tracking_uri(args.mlflow_uri)
+        with tempfile.TemporaryDirectory() as tmp:
+            print(
+                train.log_and_promote(
+                    bundle.save(Path(tmp) / "bundle.joblib"), report_dir, cfg, overall
+                )
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

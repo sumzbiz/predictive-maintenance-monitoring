@@ -92,6 +92,35 @@ flowchart LR
    dry-run even if PMIMS's own `DRY_RUN=false` is set for a demo. Live fixes for CLIENS need the
    owner's approval and then `CLIENS_FORCE_DRY_RUN_HOSTS=` (empty) in `.env`.
 
+## Results (measured on 2026-12-01/02; every number from an actual run)
+
+### 1. The live site is watched without opening anything
+* All five CLIENS scrape jobs up through one SSM tunnel (`cliens-node`, `cliens-containers`,
+  `cliens-api`, two outside probes). `/metrics` from the internet returns the web page.
+* First normal values of the live t3.small: CPU 3 %, memory 46 %, disk 44 %, p95 latency 10 ms,
+  0.1 requests/s (the outside probes; the site had no other visitors at night).
+
+### 2. A model trained elsewhere does not transfer - and now it cannot raise false alarms
+* Within minutes the PMIMS model (v3, trained only on PMIMS's servers) gave the live site a
+  **69 % "disk_fill" risk**: a disk that is normally 44 % full looks like a filling disk to a
+  model that only ever saw near-empty disks. Nothing was wrong with the site.
+* Fix (general, not CLIENS-specific): the ML service publishes `pmims_ml_host_trained`; a host
+  without its own training data raises the info alert `ModelNotTrainedForHost`, and Alertmanager
+  inhibits `FailurePredicted`/`AnomalyDetected` for it. Measured live: `FailurePredicted{host="cliens"}`
+  was firing in Prometheus and **suppressed** in Alertmanager (no Slack message, no remediation);
+  PMIMS's own hosts kept `pmims_ml_host_trained = 1` (unchanged behaviour). The trend forecast and
+  the outside checks stay active for the site, and the Control Room shows "still learning".
+
+### 3. Watching found a real deployment bug
+* The redeploy that added the exporters left the **home page answering 404 for about 1-2
+  minutes** while the API stayed healthy: `deploy.sh` deleted and recreated the site folder,
+  and the running web container kept serving the deleted folder. Restored with
+  `docker compose restart web` over SSM; `deploy.sh` now empties the folder instead.
+* The readiness check alone (`/api/health/ready`) stayed 200 during that outage, so the outside
+  probe now checks the home page too, and `CliensSiteDown` fires if either fails.
+* Verification: the next redeploy kept the home page at 200, and the outside probes recorded
+  0 failed checks out of 48 (home page) and 54 (readiness) over the 25 minutes around it.
+
 ## How to run it
 
 ```bash
