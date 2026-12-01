@@ -283,7 +283,7 @@ cliens-up: ## Watch CLIENS on AWS: session credentials, SSM tunnel, rules, alert
 	cp monitoring/cliens/scrape/aws.yml $(CLIENS_SCRAPE)/aws.yml && \
 	echo "CLIENS live site: $$url"
 	$(IN_REPO) $(COMPOSE_CLIENS) up -d --build cliens-tunnel cliens-blackbox
-	$(IN_REPO) $(COMPOSE_CLIENS) up -d --no-deps prometheus remediation-service
+	$(IN_REPO) $(COMPOSE_CLIENS) up -d --no-deps prometheus remediation-service control-room
 	@echo "Watching CLIENS. Status: make cliens-status   Stop: make cliens-down"
 
 cliens-local-on: ## Also watch the CLIENS local production copy (for failure tests only)
@@ -304,7 +304,7 @@ cliens-down: ## Stop watching CLIENS (back to plain PMIMS; CLIENS itself keeps r
 	$(IN_REPO) rm -f monitoring/cliens/generated/scrape.d/aws.yml monitoring/cliens/generated/scrape.d/local.yml \
 		monitoring/cliens/generated/targets/aws-probe.json monitoring/cliens/generated/targets/local-probe.json
 	$(IN_REPO) docker rm -f pmims-cliens-tunnel pmims-cliens-blackbox >/dev/null 2>&1 || true
-	$(IN_REPO) $(COMPOSE_LOCAL) up -d --no-deps prometheus remediation-service
+	$(IN_REPO) $(COMPOSE_LOCAL) up -d --no-deps prometheus remediation-service control-room
 	@echo "CLIENS overlay removed. (The site on AWS is untouched; its credentials file expires on its own.)"
 
 # ---------------------------------------------------------------------

@@ -49,7 +49,11 @@ class Step:
 
 
 def build_schedule(
-    targets: list[str], hours: float, seed: int, first: list[str] | None = None
+    targets: list[str],
+    hours: float,
+    seed: int,
+    first: list[str] | None = None,
+    scenarios: list[str] | None = None,
 ) -> dict[str, list[Step]]:
     """Per target: scenario steps until the time budget is used up.
 
@@ -57,7 +61,7 @@ def build_schedule(
     the dataset), so they are covered even if the run is interrupted.
     """
     rng = random.Random(seed)  # noqa: S311 - reproducible schedule, not crypto
-    names = list(chaos.SCENARIO_NAMES)
+    names = [n for n in (scenarios or chaos.SCENARIO_NAMES) if n in chaos.SCENARIO_NAMES]
     first = [n for n in (first or []) if n in names]
     schedule: dict[str, list[Step]] = {}
     for i, target in enumerate(targets):
@@ -127,7 +131,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hours", type=float, default=3.0)
     parser.add_argument("--targets", default="target-1,target-2")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--env", default="local", choices=["local", "aws"])
+    parser.add_argument("--env", default="local", choices=["local", "aws", "cliens-local"])
+    parser.add_argument(
+        "--scenarios", default=",".join(chaos.SCENARIO_NAMES), help="comma list (default: all)"
+    )
+    parser.add_argument("--export-out", type=Path, help="CSV path for the final export")
     parser.add_argument("--prometheus", default="http://localhost:9090")
     parser.add_argument("--grafana", default="http://localhost:3000")
     parser.add_argument("--labels", type=Path, default=chaos.DEFAULT_LABELS)
@@ -141,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
     first = [s.strip() for s in args.first.split(",") if s.strip()]
-    schedule = build_schedule(targets, args.hours, args.seed, first)
+    scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+    schedule = build_schedule(targets, args.hours, args.seed, first, scenarios)
     for target, steps in schedule.items():
         total = sum(s.minutes for s in steps)
         print(f"{target}: {len(steps)} episodes, ~{total:.0f} min")
@@ -182,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     # No --start/--end: the exporter covers every episode in the labels file (earlier runs
     # included); gaps when nothing was running simply produce no rows.
     export_args = ["--prometheus", args.prometheus, "--env", args.env, "--labels", str(args.labels)]
+    if args.export_out:
+        export_args += ["--out", str(args.export_out)]
     return export_dataset.main(export_args)
 
 

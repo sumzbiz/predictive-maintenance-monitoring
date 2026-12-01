@@ -395,3 +395,12 @@ def test_cliens_service_crash_is_a_sudden_stop_and_restart(tmp_path):
     assert names[0] == "prepare"
     assert "agent_start" not in names and "agent_stop" not in names
     assert names.index("stop_app") < names.index("start_app")
+
+
+def test_schedule_can_be_limited_to_some_scenarios():
+    # CLIENS: no disk_fill (the local copy's disk is Docker Desktop's own, shared disk).
+    allowed = ["memory_leak", "cpu_spike", "service_crash"]
+    schedule = generate_dataset.build_schedule(["cliens-local"], hours=3, seed=1, scenarios=allowed)
+    steps = schedule["cliens-local"]
+    assert {s.scenario for s in steps} == set(allowed)
+    assert {s.scenario for s in steps[:3]} == set(allowed)  # each once before any repeats

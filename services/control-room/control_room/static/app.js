@@ -33,8 +33,10 @@ let history = {};
 let seenEvents = new Set();
 let selectedTarget = "target-1";
 
-const hostName = (id) => (id === "target-1" ? "Server 1" : id === "target-2" ? "Server 2" : id);
-const hostCode = (id) => (id === "target-1" ? "SRV-1" : id === "target-2" ? "SRV-2" : id.toUpperCase());
+const HOST_NAMES = { "target-1": "Server 1", "target-2": "Server 2", cliens: "CLIENS website", "cliens-local": "CLIENS test copy" };
+const HOST_CODES = { "target-1": "SRV-1", "target-2": "SRV-2", cliens: "WEB", "cliens-local": "WEB-T" };
+const hostName = (id) => HOST_NAMES[id] || id;
+const hostCode = (id) => HOST_CODES[id] || id.toUpperCase();
 function pct(v) { return v == null ? "--" : String(Math.round(v * 100)).padStart(2, "0"); }
 function clock(ts, opts = {}) {
   return new Date(ts * 1000).toLocaleTimeString([], {
@@ -73,6 +75,8 @@ function boardFor(host) {
   for (let i = 0; i < SEGMENTS; i++) seg.append(document.createElement("i"));
   $("#log").before(node);
   boards.set(host.id, node);
+  node.style.gridArea = `s${boards.size}`; // s1, s2, s3 in the order the hosts arrive
+  $("#panel-live").classList.toggle("live-grid--3", boards.size >= 3);
   return node;
 }
 
@@ -82,9 +86,15 @@ function renderBoard(h) {
   $(".pill__word", el).textContent = STATUS_WORDS[h.status] || h.status;
   $(".srv__reason", el).textContent = h.reason;
 
-  const risk = h.risk == null ? 0 : Math.max(0, Math.min(1, h.risk));
-  $(".risk__num", el).textContent = pct(h.risk);
-  $(".risk", el).setAttribute("aria-label", `${pct(h.risk)} percent chance of failure in the next 30 minutes`);
+  // A host the AI never learnt (e.g. a newly added website): its risk is not trusted yet,
+  // so it is not shown - the same alerts are held back by Alertmanager.
+  const learning = h.trained === false;
+  el.classList.toggle("srv--learning", learning);
+  const risk = learning || h.risk == null ? 0 : Math.max(0, Math.min(1, h.risk));
+  $(".risk__num", el).textContent = learning ? "--" : pct(h.risk);
+  $(".risk", el).setAttribute("aria-label", learning
+    ? "No risk shown: the AI is still learning this site"
+    : `${pct(h.risk)} percent chance of failure in the next 30 minutes`);
   const lit = Math.round(risk * SEGMENTS);
   [...$(".seg", el).children].forEach((s, i) => s.classList.toggle("on", i < lit));
 
@@ -115,7 +125,7 @@ function renderBoard(h) {
 
   const likely = $(".likely", el);
   likely.replaceChildren();
-  if (h.likely_text && (h.risk || 0) >= 0.3) {
+  if (!learning && h.likely_text && (h.risk || 0) >= 0.3) {
     likely.append("Most likely problem: ");
     const b = document.createElement("strong");
     b.textContent = h.likely_text;
@@ -145,11 +155,12 @@ function renderBoard(h) {
   const app = h.app_up === 1
     ? `App answering ${h.req_rate != null ? h.req_rate.toFixed(1) : "?"} requests/s.`
     : "App not answering.";
-  const fits = h.drift == null ? "" : (h.drift > 4
+  // A host still being learnt already says so in its reason line; no second warning here.
+  const fits = learning ? " The AI has not learnt this site yet." : h.drift == null ? "" : (h.drift > 4
     ? " The AI was not trained for this server's data: its warnings are paused here."
     : " Data matches what the AI learnt.");
   $(".srv__foot", el).textContent = app + fits;
-  $(".srv__foot", el).classList.toggle("srv__foot--warn", h.drift != null && h.drift > 4);
+  $(".srv__foot", el).classList.toggle("srv__foot--warn", !learning && h.drift != null && h.drift > 4);
   renderTrace(el, h.id);
 }
 
@@ -460,6 +471,7 @@ function buildDemoControls(opts) {
     const what = document.createElement("span");
     what.className = "scenario__what";
     what.textContent = SCENARIO_WHAT[id] || "";
+    b.title = SCENARIO_WHAT[id] || title; // also shown when the layout hides the description
     b.append(icon, name, what);
     b.addEventListener("click", () => startDemo(id));
     box.append(b);
