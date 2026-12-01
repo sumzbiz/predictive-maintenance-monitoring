@@ -17,6 +17,10 @@ export AWS_PROFILE AWS_REGION
 
 TF_BOOTSTRAP := infra/bootstrap
 TF_ENV       := infra/envs/dev
+# Re-enter the repo by absolute path at the start of a command. Docker Desktop re-mounts
+# /mnt/d inside WSL the first time it bind-mounts a new path; a running `make` is then left
+# in a directory that no longer exists (getcwd fails). Found twice in `make check`.
+IN_REPO = cd "$(CURDIR)" &&
 COMPOSE_LOCAL := docker compose --env-file .env -f docker-compose.local.yml
 
 # Helper: fail with a friendly message if a file from a later phase is missing.
@@ -58,7 +62,7 @@ $(BIN)/activate: requirements-dev.txt
 	@echo "Created .env from .env.example - fill in your values (never commit it)."
 
 lint: $(BIN)/activate ## Run every pre-commit hook on all files
-	$(BIN)/pre-commit run --all-files
+	$(IN_REPO) $(BIN)/pre-commit run --all-files
 
 fmt: $(BIN)/activate ## Auto-format Python and Terraform
 	$(BIN)/ruff format .
@@ -66,7 +70,7 @@ fmt: $(BIN)/activate ## Auto-format Python and Terraform
 	@command -v terraform >/dev/null && terraform fmt -recursive infra 2>/dev/null || true
 
 test: $(BIN)/activate ## Run unit tests with coverage
-	$(BIN)/pytest --cov --cov-report=term-missing
+	$(IN_REPO) $(BIN)/pytest --cov --cov-report=term-missing
 
 # Same tests in a throwaway container: needs only Docker (no local venv).
 test-docker: ## Run unit tests inside a python:3.12 container
@@ -78,33 +82,33 @@ PY_IMAGE      := python:3.12-slim-bookworm
 PROM_IMAGE    := prom/prometheus:v3.5.0
 AM_IMAGE      := prom/alertmanager:v0.28.1
 validate-config: ## Syntax-check Prometheus config/rules and Alertmanager config
-	docker run --rm -v "$(CURDIR)/monitoring":/m:ro --entrypoint promtool $(PROM_IMAGE) \
+	$(IN_REPO) docker run --rm -v "$(CURDIR)/monitoring":/m:ro --entrypoint promtool $(PROM_IMAGE) \
 		check rules $$(cd monitoring && find prometheus/rules -name '*.yml' | sed 's#^#/m/#')
-	docker run --rm -v "$(CURDIR)/monitoring":/m:ro \
+	$(IN_REPO) docker run --rm -v "$(CURDIR)/monitoring":/m:ro \
 		-v "$(CURDIR)/monitoring/prometheus/rules/common":/etc/prometheus/rules/common:ro \
 		-v "$(CURDIR)/monitoring/prometheus/rules/local":/etc/prometheus/rules/env:ro \
 		--entrypoint promtool $(PROM_IMAGE) check config --syntax-only /m/prometheus/prometheus.local.yml
-	docker run --rm -v "$(CURDIR)/monitoring":/m:ro \
+	$(IN_REPO) docker run --rm -v "$(CURDIR)/monitoring":/m:ro \
 		-v "$(CURDIR)/monitoring/prometheus/rules/common":/etc/prometheus/rules/common:ro \
 		-v "$(CURDIR)/monitoring/prometheus/rules/aws":/etc/prometheus/rules/env:ro \
 		--entrypoint promtool $(PROM_IMAGE) check config --syntax-only /m/prometheus/prometheus.aws.yml
-	ECR_REGISTRY=x IMAGE_TAG=y GRAFANA_ADMIN_PASSWORD=z LOADGEN_TARGETS=t \
+	$(IN_REPO) ECR_REGISTRY=x IMAGE_TAG=y GRAFANA_ADMIN_PASSWORD=z LOADGEN_TARGETS=t \
 		docker compose -f docker-compose.yml config --quiet # the AWS stack definition
 	@# Alertmanager: validate a config rendered with dummy secrets (both channels enabled).
-	$(PY) scripts/render_alertmanager.py --example --out monitoring/alertmanager/generated-example
-	docker run --rm \
+	$(IN_REPO) $(PY) scripts/render_alertmanager.py --example --out monitoring/alertmanager/generated-example
+	$(IN_REPO) docker run --rm \
 		-v "$(CURDIR)/monitoring/alertmanager/generated-example":/etc/alertmanager/generated:ro \
 		-v "$(CURDIR)/monitoring/alertmanager/templates":/etc/alertmanager/templates:ro \
 		--entrypoint amtool $(AM_IMAGE) check-config /etc/alertmanager/generated/alertmanager.yml
 	@# Unit tests of the alert rules (monitoring/prometheus/tests/*.yml).
-	docker run --rm -v "$(CURDIR)/monitoring/prometheus":/p:ro -w /p/tests \
+	$(IN_REPO) docker run --rm -v "$(CURDIR)/monitoring/prometheus":/p:ro -w /p/tests \
 		--entrypoint promtool $(PROM_IMAGE) test rules alerts_test.yml
 
 dashboards: ## Regenerate Grafana dashboard JSON from monitoring/grafana/build_dashboards.py
-	$(PY) monitoring/grafana/build_dashboards.py
+	$(IN_REPO) $(PY) monitoring/grafana/build_dashboards.py
 
 secrets-scan: $(BIN)/activate ## Scan the FULL git history for secrets (gitleaks)
-	$(BIN)/pre-commit run gitleaks-history --hook-stage manual
+	$(IN_REPO) $(BIN)/pre-commit run gitleaks-history --hook-stage manual
 
 check: lint test validate-config secrets-scan ## Everything CI runs locally
 
@@ -116,8 +120,8 @@ check: lint test validate-config secrets-scan ## Everything CI runs locally
 CHECK_RETRY ?= 180
 local-up: .env alertmanager-config ## Start the whole system locally (simulated targets)
 	$(call need,docker-compose.local.yml,1)
-	$(COMPOSE_LOCAL) up -d --build
-	@echo "Grafana: http://localhost:3000   Prometheus: http://localhost:9090"
+	$(IN_REPO) $(COMPOSE_LOCAL) up -d --build
+	@$(IN_REPO) echo "Grafana: http://localhost:3000   Prometheus: http://localhost:9090"
 
 alertmanager-config: .env ## Render Alertmanager config + notification secrets from .env
 	$(PY) scripts/render_alertmanager.py
@@ -128,8 +132,8 @@ local-down: ## Stop the local stack (keeps volumes)
 
 local-status: ## Show containers and Prometheus target health
 	$(call need,scripts/check_targets.py,1)
-	$(COMPOSE_LOCAL) ps --format 'table {{.Name}}\t{{.Status}}'
-	$(PY) scripts/check_targets.py --retry $(CHECK_RETRY)
+	$(IN_REPO) $(COMPOSE_LOCAL) ps --format 'table {{.Name}}\t{{.Status}}'
+	$(IN_REPO) $(PY) scripts/check_targets.py --retry $(CHECK_RETRY)
 
 local-logs: ## Follow logs of the local stack
 	$(COMPOSE_LOCAL) logs -f --tail=100
@@ -169,13 +173,13 @@ export-data: ## Export the metrics of all labelled episodes to data/raw/*.csv
 MLFLOW_URI ?= http://localhost:5000
 train: $(BIN)/activate ## Train + evaluate models, log to MLflow, promote if better
 	$(call need,services/ml-service/train.py,3)
-	MLFLOW_TRACKING_URI=$(MLFLOW_URI) $(BIN)/python services/ml-service/train.py
+	$(IN_REPO) MLFLOW_TRACKING_URI=$(MLFLOW_URI) $(BIN)/python services/ml-service/train.py
 
 notebooks: $(BIN)/activate ## Regenerate and execute the EDA + evaluation notebooks
-	$(BIN)/python notebooks/build_notebooks.py --execute
+	$(IN_REPO) $(BIN)/python notebooks/build_notebooks.py --execute
 
 experiments: $(BIN)/activate ## Re-run the after-effect + drift-guard experiments (RESULTS.md 5)
-	$(BIN)/python scripts/experiments.py
+	$(IN_REPO) $(BIN)/python scripts/experiments.py
 
 # ---------------------------------------------------------------------
 # End-to-end (Phase 4)
@@ -183,7 +187,7 @@ experiments: $(BIN)/activate ## Re-run the after-effect + drift-guard experiment
 .PHONY: e2e-local local-scale-in
 E2E_SCENARIO ?= disk_fill
 e2e-local: ## Chaos -> prediction -> alert -> remediation log, locally (E2E_SCENARIO=..., TARGET=...)
-	$(PY) scripts/e2e.py --scenario $(E2E_SCENARIO) --target $(TARGET)
+	$(IN_REPO) $(PY) scripts/e2e.py --scenario $(E2E_SCENARIO) --target $(TARGET)
 
 local-scale-in: ## Remove app replicas started by the scale_out_app remediation
 	docker ps -aq --filter label=pmims.scaled=true | xargs -r docker stop

@@ -373,3 +373,34 @@ Goal: fix the two weaknesses the evaluation exposed, measured on the real datase
   `make local-up`; tests, hadolint, Trivy (clean after removing pip from the runtime venv).
 - Mistake noted: `docker compose up --build control-room` also rebuilt and recreated its
   dependencies mid-test; use `--no-deps` when adding a service to a running stack.
+
+## Control Room enhancements + full test round (2026-12-01)
+### Added
+- Latest-incident timeline (fault start -> AI warning -> auto-fix -> outcome, gaps between the
+  steps, old-style alarm comparison) built from records that survive restarts: chaos label
+  files, Prometheus alert history, remediation audit. Earlier-incidents table, "Inside the AI"
+  panel (the running model's own evaluation report in plain English), demo banner, "auto-fix
+  applied N min ago" badge on the server cards.
+### Tested
+- `make check` (92 tests, lint, configs, alert-rule tests, gitleaks history) - green, also with a
+  forced mid-run remount (see problem 1).
+- `make local-status` - ALL CHECKS PASSED (incl. Grafana login and the drift panel).
+- "Try it" buttons through the real page: Server 2 / Fill the disk -> AI warning 3.2 min after
+  the start (85.55 %), test-mode fix logged, "How it works" reached step 5, banner shown, buttons
+  locked; Stop -> fault removed, no helper containers left, incident closed as "Ended without
+  a failure" (not "prevented": the fix was test mode only).
+- Not verified visually: the phone-width layout (the browser window did not resize); the CSS
+  breakpoints exist but were only checked in code.
+### Problems met and their root causes
+1. `make check` failed twice at the same step with `FileNotFoundError` (I first called it a
+   random WSL glitch - wrong). Root cause, reproduced: Docker Desktop re-mounts /mnt/d inside WSL
+   the first time it bind-mounts a new path, and running processes lose their working directory.
+   Fix: `IN_REPO` prefix in the Makefile; proven by forcing a remount during `make check`.
+2. Grafana rejected the `.env` password (HTTP 401; also broke chaos annotations): Grafana stores
+   the admin password at first start and ignores later changes. Fix: re-apply at every start
+   (output discarded; checked that the value is not in the logs).
+3. An empty "auto-fix" badge on a card: a component `display` overrode the `hidden` attribute.
+   Fix: global `[hidden] { display: none !important }`.
+4. Feed noise: "healthy again" lines after short risk blips that never became an alert. Fix: only
+   a real warning or failure opens an incident in the feed (+ test).
+5. Running-incident text contradicted itself after the warning ("should warn..."). Fixed + test.

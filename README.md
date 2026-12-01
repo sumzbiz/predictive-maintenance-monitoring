@@ -31,8 +31,10 @@ make e2e-local        # chaos -> prediction -> alert -> remediation log -> recov
 ```
 
 Open the **Control Room** at <http://localhost:8090>: one page in plain English with both
-servers' chance of failure, a "disk full in N minutes" forecast, a live feed of what the AI and
-the auto-fix are doing, buttons to start a demo failure, and the measured results. No login.
+servers' chance of failure, a "disk full in N minutes" forecast, the story of the latest
+incident (fault start → AI warning → auto-fix → outcome, compared with the old-style alarm),
+a live feed, buttons to start a demo failure, what the AI pays attention to, and the measured
+results. No login.
 
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
 **PMIMS - Predictions & Remediation**.
