@@ -187,7 +187,13 @@ function renderHeader(s) {
   const mode = $("#chip-mode");
   mode.classList.toggle("chip--live", s.remediation.reachable && !s.remediation.dry_run);
   if (!s.remediation.reachable) mode.textContent = "Auto-fix: offline";
-  else if (s.remediation.dry_run) {
+  else if (s.remediation.dry_run && (s.remediation.live_hosts || []).length) {
+    // Test mode for the lab, but an owner-approved host (the CLIENS website) gets real fixes.
+    const live = s.remediation.live_hosts.join(", ");
+    mode.classList.add("chip--live");
+    mode.textContent = `Auto-fix: LIVE for ${live}`;
+    mode.title = `Real, pre-approved fixes for ${live}; everything else only writes down what it would do.`;
+  } else if (s.remediation.dry_run) {
     mode.textContent = "Auto-fix: safe test mode";
     mode.title = "The auto-fix only writes down what it would do; nothing is changed.";
   } else {

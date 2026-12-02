@@ -38,6 +38,20 @@ KNOWN_HOSTS = {h.strip() for h in os.getenv("KNOWN_HOSTS", "target-1,target-2").
 FORCE_DRY_RUN_HOSTS = {
     h.strip() for h in os.getenv("FORCE_DRY_RUN_HOSTS", "").split(",") if h.strip()
 }
+# Hosts their owner approved for live fixes, executed even while DRY_RUN is on for the rest
+# (the CLIENS website, 2026-12-02). FORCE_DRY_RUN_HOSTS still wins over this list.
+LIVE_HOSTS = {h.strip() for h in os.getenv("LIVE_HOSTS", "").split(",") if h.strip()}
+
+
+def is_dry_run(host: str) -> bool:
+    """Decide per host: forced dry-run > approved live host > the global DRY_RUN."""
+    if host in FORCE_DRY_RUN_HOSTS:
+        return True
+    if host in LIVE_HOSTS:
+        return False
+    return DRY_RUN
+
+
 GUARD = Guard(
     cooldown_s=float(os.getenv("COOLDOWN_SECONDS", "600")),
     max_per_hour=int(os.getenv("MAX_ACTIONS_PER_HOUR", "6")),
@@ -110,7 +124,7 @@ def audit(record: dict) -> dict:
     entry = {
         "ts": round(now, 3),
         "time": dt.datetime.fromtimestamp(now, dt.UTC).isoformat(timespec="seconds"),
-        "dry_run": DRY_RUN or record.get("host") in FORCE_DRY_RUN_HOSTS,
+        "dry_run": is_dry_run(record.get("host", "")),
         "executor": EXECUTOR.name,
         **record,
     }
@@ -151,7 +165,7 @@ def handle(alert: Alert) -> dict:
 
     GUARD.record(host, decision.action)  # cooldown applies in DRY_RUN too
     operation = EXECUTOR.describe(decision.action, host)
-    if DRY_RUN or host in FORCE_DRY_RUN_HOSTS:
+    if is_dry_run(host):
         ACTIONS.labels(decision.action, host, "dry_run").inc()
         return audit({**record, "outcome": "dry_run", "operation": operation})
 
@@ -196,6 +210,7 @@ def health() -> dict:
         "allowlist": sorted(ALLOWLIST),
         "known_hosts": sorted(KNOWN_HOSTS),
         "force_dry_run_hosts": sorted(FORCE_DRY_RUN_HOSTS),
+        "live_hosts": sorted(LIVE_HOSTS),
     }
 
 

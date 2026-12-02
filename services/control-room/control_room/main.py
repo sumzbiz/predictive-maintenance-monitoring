@@ -216,6 +216,10 @@ class Collector:
             "remediation": {
                 "reachable": rem_health is not None,
                 "dry_run": (rem_health or {}).get("dry_run", True),
+                # Hosts approved for live fixes while the rest stays in test mode (CLIENS site).
+                "live_hosts": [
+                    story.host_name(h) for h in (rem_health or {}).get("live_hosts", [])
+                ],
                 "actions_total": len(actions),
             },
             "stage": story.pipeline_stage(hosts, alerts, actions, now),
