@@ -172,15 +172,32 @@ def main(argv: list[str] | None = None) -> int:
     print(f"reports: {report_dir}")
 
     if args.promote:
+        if "production_on_copy" not in by_group:
+            print("no production model scored on the CLIENS hosts (--compare): not promoting")
+            return 1
         import mlflow
+
+        quiet = "ml_alert_min_while_healthy_per_hour"
+        # The new hosts are judged on the failure tests (the copy) and on normal operation of
+        # the real site (live), both out-of-sample for both models.
+        candidate_new = {"f1": by_group["copy"].get("f1", 0.0), quiet: by_group["live"][quiet]}
+        production_new = {
+            "f1": by_group["production_on_copy"].get("f1", 0.0),
+            quiet: by_group["production_on_live"][quiet],
+        }
+
+        def rule(new: dict, current: dict | None) -> tuple[bool, str]:
+            return train.should_promote_with_new_hosts(
+                new, current, by_group["pmims"], candidate_new, production_new
+            )
 
         mlflow.set_tracking_uri(args.mlflow_uri)
         with tempfile.TemporaryDirectory() as tmp:
-            print(
-                train.log_and_promote(
-                    bundle.save(Path(tmp) / "bundle.joblib"), report_dir, cfg, overall
-                )
-            )
+            bundle_path = bundle.save(Path(tmp) / "bundle.joblib")
+            verdict = train.log_and_promote(bundle_path, report_dir, cfg, overall, rule=rule)
+        print(verdict)
+        if "PROMOTED" in verdict:
+            bundle.save(REPO / "models" / "production.joblib")
     return 0
 
 
