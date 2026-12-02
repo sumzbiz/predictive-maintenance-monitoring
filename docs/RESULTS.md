@@ -299,3 +299,18 @@ Honest notes:
   file on start (tested, including a power-loss-damaged file with NUL bytes, which this PC
   produced when it slept during the first attempt).
 * Afterwards `DRY_RUN=true` was restored (default, and the setting for every other run).
+
+## 7. PMIMS on a real website (CLIENS, 2026-12-02)
+
+Full method and tables: [docs/CLIENS.md](CLIENS.md#results-measured-on-2026-12-0102-every-number-from-an-actual-run). Headline numbers, all measured:
+
+| | Result |
+| --- | --- |
+| Live site watched through one SSM tunnel | 5/5 scrape jobs up, no port opened |
+| Model trained on PMIMS only (v3) on the live site | false alert active 59.6 min of every hour - held back by the new "not trained for this host" gate |
+| CLIENS-aware model (v4) on the live site | risk max 0.22 in 52 min, no alert |
+| Failure tests on a local copy (9) | 9/9 reached failure; v4 predicted 6/6 predictable ones 10-15 min ahead |
+| End to end, memory leak (v4, live fix on the copy) | warned after 3.9 min, API restarted 29 s later, failure prevented |
+| End to end, sudden crash | detected in 2.0 min, restarted automatically, 2 min 50 s down |
+| End to end, CPU overload | warned 10.3 min ahead; no automatic fix exists for CLIENS (logged) |
+| Found while watching | a deploy bug (home page 404 for ~1-2 min), fixed and verified |

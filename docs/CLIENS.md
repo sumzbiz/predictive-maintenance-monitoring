@@ -17,6 +17,7 @@ EC2 instance in ap-south-1. The CLIENS side of the work is in `Cliens-main/` on 
 | AWS access | The existing limited `pmims` profile; never the root keys |
 | Alerts | The same Slack channel as PMIMS |
 | Git | Local branches only (`feat/cliens-integration` here, `feat/predictive-monitoring` in CLIENS) |
+| Promotion of the CLIENS-aware model | Per host group, like for like (2026-12-02, after the strict rule would have kept the site "learning") |
 
 ## Architecture
 
@@ -141,6 +142,53 @@ flowchart LR
 * **Sudden crashes cannot be predicted.** CLIENS has no fault switch: its crash test is minutes of
   normal data, then the API stops. Those episodes measure the reactive path and are excluded from
   classifier training, so the model is never taught that normal data means "a crash is coming".
+
+### 5. Failure tests and the CLIENS-aware model (v4)
+Nine tests on the local copy (`chaos/generate_dataset.py --env cliens-local`, 4.5 h, each scenario
+three times). **All 9 reached their failure condition**: memory leaks after 12.0, 15.3 and 13.6 min,
+CPU overloads after 17.3, 14.0 and 13.1 min, sudden crashes detected 35-45 s after the API stopped.
+Recovery 0-75 s after each fault was removed.
+
+Training (`scripts/cliens_train.py`: PMIMS's dataset + 4.86 h of CLIENS data, timeline
+cross-validation, every host scored out-of-fold; the sudden crashes excluded from training):
+
+| | PMIMS servers | CLIENS live site (normal only) | CLIENS test copy |
+| --- | --- | --- | --- |
+| F1 (v4) | 0.954 (PMIMS-only baseline: 0.960) | - | 0.912 |
+| failures predicted in advance | 8/8 | - | 6/6 |
+| median warning lead time | 13.3 min | - | 10.9 min (leaks 9.6/12.7/10.5, CPU 14.9/11.4/10.0) |
+| false alarms | 0 | 1 in 4.7 h | 1 in 1.1 h |
+
+The production model before (v3, trained on PMIMS only) on the same CLIENS rows - out-of-sample
+for both models: on the live site a false alert was active **59.6 minutes of every hour** (its risk
+never dropped below the threshold); on the copy it predicted **0 of 6** failures in advance
+(F1 0.639), because its alert never switched off.
+
+**Promotion.** The strict rule (overall F1 must beat production: 0.928 < 0.960) would have
+rejected v4, although that 0.960 was measured on PMIMS's hosts only. The owner chose a rule that
+compares like-for-like per host group (`train.should_promote_with_new_hosts`): on the known
+hosts no lost detection and no new false alarm, on the new hosts better F1 and fewer false-alert
+minutes. v4 was promoted with it (MLflow version 4); the strict rule stays the default for
+ordinary retraining.
+
+### 6. End to end on the local copy (v4; live fixes for the copy, the real site forced dry-run)
+
+| Scenario | Fault started | First warning | Automatic fix | Outcome |
+| --- | --- | --- | --- | --- |
+| Memory leak (15 min ramp) | 02:09:46 | 02:13:40 trend forecast, 02:14:42 AI classifier | 02:14:09 `restart_container` (5.0 s, HTTP 204) | **failure prevented** (the same leak failed after 12-15 min in the three training runs) |
+| Sudden crash | API stopped ~02:34:52 | - (not predictable: no build-up) | 02:37:29 `restart_container`, 21 s after the alarms (02:37:08) | API back at 02:38:00: **2 min 50 s** down, 2.0 min to detect |
+| CPU overload (15 min ramp) | 02:39:00 | 02:42:15 AI classifier: **10.3 min** before the failure (02:52:35) | none: `scale_out_app` is not available for CLIENS (one worker by design) - logged, people warned | failure happened as expected |
+
+Limitation seen in the CPU test: the classifier's warning cleared at 02:55 while the failure was
+still held; during an ongoing failure the classic alarms are the right layer, and on the local
+copy the classic CPU alarm cannot fire (section 4). On the live site CPU comes from node-exporter.
+
+### 7. The live site under v4
+52 minutes after v4 loaded: failure risk max 0.22 (mean 0.031; under v3 it sat at 0.75-0.85), never
+at the 0.5 threshold, **no alert for the site**; drift score max 1.37 (the guard trips at 4).
+Two short connectivity blips of this PC (01:25 for ~15 s, 02:00:30-02:02:00) failed the outside
+checks and dropped the SSM tunnel at the same moment; both stayed below the alerts' `for:`
+windows, so no false alarm was sent.
 
 ## How to run it
 
