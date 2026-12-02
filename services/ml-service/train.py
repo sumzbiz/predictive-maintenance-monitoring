@@ -51,6 +51,46 @@ def should_promote(new: dict[str, float], current: dict[str, float] | None) -> t
     return False, f"{PRIMARY_METRIC} {score:.3f} <= production {old:.3f}"
 
 
+def should_promote_with_new_hosts(
+    new: dict[str, float],
+    current: dict[str, float] | None,
+    known: dict[str, float],
+    new_hosts: dict[str, float],
+    production_on_new_hosts: dict[str, float],
+) -> tuple[bool, str]:
+    """Promotion for a model that ADDS hosts the production model never saw (docs/CLIENS.md).
+
+    Overall F1 is not comparable then: the production model's F1 was measured on its own hosts
+    only. So the comparison is like-for-like per host group, each scored out-of-sample:
+      * known hosts (candidate's cross-validated metrics there vs the production model's own):
+        no lost detections and no new false alarms;
+      * new hosts (both models out-of-sample there): the candidate must be better, in F1 on the
+        failure tests and in false-alert minutes on normal operation.
+    Owner decision 2026-12-02 (the strict rule kept the CLIENS site permanently "learning").
+    """
+    score = new.get(PRIMARY_METRIC, 0.0)
+    if score < MIN_PRIMARY:
+        return False, f"{PRIMARY_METRIC}={score:.3f} is below the quality gate {MIN_PRIMARY}"
+    if current is None:
+        return True, "no production model yet"
+    if known.get("ml_detection_rate", 0.0) < current.get("ml_detection_rate", 0.0):
+        return False, "fewer failures detected on the production model's hosts"
+    if known.get("ml_false_alarms_per_hour", 0.0) > current.get("ml_false_alarms_per_hour", 0.0):
+        return False, "more false alarms on the production model's hosts"
+    f1_new, f1_old = new_hosts.get("f1", 0.0), production_on_new_hosts.get("f1", 0.0)
+    if f1_new <= f1_old:
+        return False, f"new hosts: F1 {f1_new:.3f} <= production {f1_old:.3f}"
+    quiet = "ml_alert_min_while_healthy_per_hour"
+    if new_hosts.get(quiet, 0.0) >= production_on_new_hosts.get(quiet, 0.0):
+        return False, "new hosts: not quieter on normal operation"
+    return True, (
+        f"per host group: known hosts keep detection {known.get('ml_detection_rate', 0):.2f} and "
+        f"{known.get('ml_false_alarms_per_hour', 0):.2f} false alarms/h; new hosts F1 "
+        f"{f1_new:.3f} > {f1_old:.3f}, false-alert min/h {new_hosts.get(quiet, 0):.2f} < "
+        f"{production_on_new_hosts.get(quiet, 0):.2f}"
+    )
+
+
 def write_reports(out_dir: Path, metrics: dict, details: dict, importances) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2, sort_keys=True))
@@ -59,7 +99,9 @@ def write_reports(out_dir: Path, metrics: dict, details: dict, importances) -> N
     importances.to_csv(out_dir / "feature_importances.csv", index=False)
 
 
-def log_and_promote(bundle_path: Path, report_dir: Path, cfg, metrics: dict) -> str:
+def log_and_promote(bundle_path: Path, report_dir: Path, cfg, metrics: dict, rule=None) -> str:
+    """Log the run, register a model version, and promote it if `rule` (default: should_promote,
+    called with the new and the production metrics) says so."""
     import mlflow
     from mlflow.exceptions import MlflowException
     from mlflow.tracking import MlflowClient
@@ -84,7 +126,7 @@ def log_and_promote(bundle_path: Path, report_dir: Path, cfg, metrics: dict) -> 
         current_metrics = client.get_run(current.run_id).data.metrics
     except MlflowException:
         current, current_metrics = None, None
-    promote, reason = should_promote(metrics, current_metrics)
+    promote, reason = (rule or should_promote)(metrics, current_metrics)
     client.set_model_version_tag(MODEL_NAME, version.version, "promotion", reason)
     if promote:
         client.set_registered_model_alias(MODEL_NAME, "production", version.version)

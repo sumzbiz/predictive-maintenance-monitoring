@@ -272,3 +272,31 @@ def test_excluded_experiments_are_dropped_not_counted_as_normal():
     window = (feats["host"] == "h2") & feats["timestamp"].between(smoke.start, smoke.end + 300)
     assert not lab.loc[window, "usable"].any()
     assert (lab.loc[window, "episode_id"] == "excluded:smoke-1").all()
+
+
+def test_promotion_rule_for_a_model_that_adds_hosts():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "services" / "ml-service" / "train.py"
+    spec = importlib.util.spec_from_file_location("train_cli", path)
+    train_cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train_cli)
+    rule = train_cli.should_promote_with_new_hosts
+    current = {"f1": 0.96, "ml_detection_rate": 1.0, "ml_false_alarms_per_hour": 0.0}
+    known = {"f1": 0.954, "ml_detection_rate": 1.0, "ml_false_alarms_per_hour": 0.0}
+    new_hosts = {"f1": 0.912, "ml_alert_min_while_healthy_per_hour": 0.26}
+    production_there = {"f1": 0.639, "ml_alert_min_while_healthy_per_hour": 59.6}
+    # Lower overall F1 is fine when known hosts keep every detection and gain no false alarm,
+    # and the new hosts are clearly better served (the CLIENS case, 2026-12-02).
+    ok, reason = rule({"f1": 0.928}, current, known, new_hosts, production_there)
+    assert ok and "per host group" in reason
+    # Each guard on its own blocks the promotion.
+    assert not rule({"f1": 0.3}, current, known, new_hosts, production_there)[0]
+    assert not rule({"f1": 0.9}, current, {**known, "ml_detection_rate": 0.875}, new_hosts,
+                    production_there)[0]  # fmt: skip
+    assert not rule({"f1": 0.9}, current, {**known, "ml_false_alarms_per_hour": 0.1}, new_hosts,
+                    production_there)[0]  # fmt: skip
+    assert not rule({"f1": 0.9}, current, known, {**new_hosts, "f1": 0.6}, production_there)[0]
+    louder = {**new_hosts, "ml_alert_min_while_healthy_per_hour": 60.0}
+    assert not rule({"f1": 0.9}, current, known, louder, production_there)[0]
