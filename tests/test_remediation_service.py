@@ -325,3 +325,35 @@ def test_forced_dry_run_host_is_never_executed_even_in_live_mode(monkeypatch):
     assert calls == [("restart_container", "target-1")]  # the website was not touched
     cliens = client.get("/actions", params={"host": "cliens"}).json()[0]
     assert cliens["dry_run"] is True and cliens["outcome"] == "dry_run"
+
+
+def test_an_approved_live_host_is_executed_while_the_rest_stays_dry_run(monkeypatch):
+    calls = []
+
+    class FakeExecutor:
+        name = "fake"
+
+        def describe(self, action, host):
+            return f"{action}@{host}"
+
+        def run(self, action, host):
+            calls.append((action, host))
+            return executors.Result(True, "done")
+
+    monkeypatch.setattr(main, "DRY_RUN", True)  # PMIMS's own hosts: dry-run
+    monkeypatch.setattr(main, "EXECUTOR", FakeExecutor())
+    monkeypatch.setattr(main, "KNOWN_HOSTS", {"target-1", "cliens"})
+    monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", set())
+    monkeypatch.setattr(main, "LIVE_HOSTS", {"cliens"})  # the owner approved the website
+    resp = TestClient(main.app).post(
+        "/webhook/alertmanager",
+        json=webhook(
+            alert(failure_type="service_crash", host="cliens"),
+            alert(failure_type="service_crash", host="target-1"),
+        ),
+    )
+    assert resp.json()["outcomes"] == ["success", "dry_run"]
+    assert calls == [("restart_container", "cliens")]
+    # A forced dry-run always wins over the live list.
+    monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", {"cliens"})
+    assert main.is_dry_run("cliens") is True

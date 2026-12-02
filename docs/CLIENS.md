@@ -18,6 +18,8 @@ EC2 instance in ap-south-1. The CLIENS side of the work is in `Cliens-main/` on 
 | Alerts | The same Slack channel as PMIMS |
 | Git | Local branches only (`feat/cliens-integration` here, `feat/predictive-monitoring` in CLIENS) |
 | Promotion of the CLIENS-aware model | Per host group, like for like (2026-12-02, after the strict rule would have kept the site "learning") |
+| Live automatic fixes on the real site | **Approved 2026-12-02** after the end-to-end tests on the copy: `CLIENS_LIVE_HOSTS=cliens` (PMIMS's own hosts stay in dry-run) |
+| Monitoring outages (PC asleep) | Documented only; restore with `make local-up && make cliens-up` |
 
 ## Architecture
 
@@ -89,9 +91,14 @@ flowchart LR
    predictions (`restart_container`) and disk predictions (`clean_old_logs`) can change anything.
 3. **Only CLIENS's instance.** The executor finds it by the tag `Project=building-quality-score`.
 4. **Cooldown + hourly limit**, restored from the audit log after a restart.
-5. **Forced dry-run for the live site.** `FORCE_DRY_RUN_HOSTS=cliens` keeps the live site in
-   dry-run even if PMIMS's own `DRY_RUN=false` is set for a demo. Live fixes for CLIENS need the
-   owner's approval and then `CLIENS_FORCE_DRY_RUN_HOSTS=` (empty) in `.env`.
+5. **Per-host live switch.** By default `FORCE_DRY_RUN_HOSTS=cliens` keeps the live site in dry-run
+   even if PMIMS's own `DRY_RUN=false` is set for a demo. After the owner's approval `.env` sets
+   `CLIENS_FORCE_DRY_RUN_HOSTS=` (empty) and `CLIENS_LIVE_HOSTS=cliens`: the site gets real fixes
+   while PMIMS's own hosts keep following `DRY_RUN`. A forced dry-run always wins. The Control Room
+   shows "Auto-fix: LIVE for CLIENS website". Verified 2026-12-02: per-host decisions (site live,
+   all others dry-run) and the SSM path from the remediation service (read-only command: Success).
+6. **Credentials expire.** The fixes use the same 12-hour session credentials as the tunnel; after
+   they expire a fix is logged as failed (nothing happens) until `make cliens-up` renews them.
 
 ## Results (measured on 2026-12-01/02; every number from an actual run)
 

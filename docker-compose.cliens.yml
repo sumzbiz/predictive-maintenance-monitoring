@@ -55,9 +55,11 @@ services:
       KNOWN_HOSTS: target-1,target-2,cliens,cliens-local
       # PMIMS targets keep EXECUTOR (local Docker); CLIENS hosts get their own executors.
       HOST_EXECUTORS: cliens=cliens-ssm,cliens-local=cliens-local-docker
-      # The live website is never changed automatically until its owner approves:
-      # set CLIENS_FORCE_DRY_RUN_HOSTS= (empty) in .env only after that approval.
+      # The live website is never changed automatically until its owner approves. After that
+      # approval .env sets CLIENS_FORCE_DRY_RUN_HOSTS= (empty) and CLIENS_LIVE_HOSTS=cliens: the
+      # site gets live fixes while PMIMS's own hosts keep following DRY_RUN.
       FORCE_DRY_RUN_HOSTS: "${CLIENS_FORCE_DRY_RUN_HOSTS-cliens}"
+      LIVE_HOSTS: "${CLIENS_LIVE_HOSTS-}"
 
   control-room:
     environment:

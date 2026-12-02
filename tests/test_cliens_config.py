@@ -73,6 +73,7 @@ def test_the_overlay_keeps_the_live_site_in_dry_run_by_default():
     compose = yaml.safe_load((ROOT / "docker-compose.cliens.yml").read_text())
     env = compose["services"]["remediation-service"]["environment"]
     assert env["FORCE_DRY_RUN_HOSTS"] == "${CLIENS_FORCE_DRY_RUN_HOSTS-cliens}"
+    assert env["LIVE_HOSTS"] == "${CLIENS_LIVE_HOSTS-}"  # nobody is live unless .env says so
     assert "cliens=cliens-ssm" in env["HOST_EXECUTORS"]
     # The tunnel and the prober publish no port on this PC.
     for service in ("cliens-tunnel", "cliens-blackbox"):
