@@ -101,7 +101,7 @@ inhibit_rules:
   # A host the models were never trained on (e.g. a newly added website): its classifier
   # and anomaly score are not trusted at all until it is retrained with its data.
   - source_matchers: ['alertname="ModelNotTrainedForHost"']
-    target_matchers: ['alertname=~"FailurePredicted|AnomalyDetected"']
+    target_matchers: ['alertname=~"FailurePredicted|AnomalyDetected|ModelDriftDetected"']
     equal: [host]
 
 receivers:
