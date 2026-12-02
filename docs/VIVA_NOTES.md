@@ -162,6 +162,13 @@ bind-mounts. It was fixed and the fix verified on the next redeploy. It also sho
 our own checks - the readiness endpoint stayed 200 - so the outside probe now checks the home
 page too.
 
+**Q: What happens if the monitoring itself goes down?**
+It happened: the PC slept, Docker Desktop restarted, and the containers that mount single files
+did not come back, so for 4 h 45 min nothing watched the CLIENS site and no alert could fire.
+Silence looked like health. The fix for production is to run the monitoring on an always-on
+server and add a dead man's switch: a heartbeat alert that an outside service expects, which
+pages someone when the heartbeat stops (docs/CLIENS.md section 8).
+
 ## 3. Limitations (be honest)
 
 * Small datasets: 8 failure episodes locally (2 per type); numbers have wide uncertainty.
