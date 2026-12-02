@@ -25,6 +25,14 @@ def query(expr: str) -> list[dict]:
 
 
 def main() -> int:
+    try:
+        urllib.request.urlopen(f"{PROMETHEUS}/-/ready", timeout=5).close()  # noqa: S310
+    except OSError:
+        # Seen after Docker Desktop restarted (PC sleep): containers that bind-mount single
+        # files from WSL failed to start, so nothing was watching the site (docs/CLIENS.md).
+        print("Prometheus is not running, so nothing is watching CLIENS right now.")
+        print("Restore it with:  make local-up && make cliens-up")
+        return 1
     print("Scrape health (1 = up):")
     for r in sorted(query('up{job=~"cliens.*"}'), key=lambda r: r["metric"]["job"]):
         print(f"  {r['metric']['job']:24} {r['metric'].get('host', ''):13} {r['value'][1]}")

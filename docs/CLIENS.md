@@ -190,6 +190,21 @@ Two short connectivity blips of this PC (01:25 for ~15 s, 02:00:30-02:02:00) fai
 checks and dropped the SSM tunnel at the same moment; both stayed below the alerts' `for:`
 windows, so no false alarm was sent.
 
+### 8. Operations: monitoring on a PC that sleeps (found 2026-12-02, 08:57 UTC)
+At 04:14 UTC Docker Desktop restarted (the PC had been asleep). It restarted every container
+before its WSL bind-mount bridge was ready, and each container that mounts a single *file* from
+the project failed with "not a directory" (Prometheus's config, the prober's config, Loki's
+config, the Docker socket of remediation and the Control Room) and stayed down. **For about 4 h
+45 min nothing watched the live site** and no alert could fire; the 12-hour session credentials
+had also expired at 08:02. Nothing happened to the site itself.
+* Restored with `make local-up && make cliens-up` (new credentials, services recreated); all
+  five CLIENS scrape jobs up again within a minute.
+* `make cliens-status` now says when Prometheus is not running and how to restore it (it crashed
+  with a traceback before).
+* The real lesson: a monitoring system has to be monitored. A laptop is fine for the project, a
+  production site needs the monitoring on an always-on server (PMIMS's AWS mode) plus a
+  "dead man's switch" - an external service that alarms when PMIMS stops reporting.
+
 ## How to run it
 
 ```bash
