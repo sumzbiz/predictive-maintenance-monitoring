@@ -453,3 +453,12 @@ measured results: docs/CLIENS.md.
   told and chose to rotate the keys later; `deploy/refresh-api-keys.sh` is ready for that.
 - CLIENS has no fault switch, so its crash is sudden (no build-up): those episodes measure the
   reactive path and are excluded from classifier training instead of teaching false alarms.
+### Completed (2026-12-02)
+- 9 failure tests on the local copy (all reached failure); model v4 trained on PMIMS + CLIENS and
+  promoted by the owner-approved per-host-group rule; end-to-end on the copy: memory leak
+  prevented, crash repaired automatically (2 min 50 s down), CPU overload warned 10.3 min ahead.
+- Found and fixed while testing: cAdvisor does not report OOM kills on Docker Desktop (local memory
+  now measured against the API's cap); cAdvisor's irregular, back-dated CPU samples (fixed rhythm,
+  2-minute window, scrape-time stamps); drift warnings for untrained hosts were redundant
+  (now inhibited). Live-site check failures at 01:25 and 02:00 were this PC's connection
+  (the tunnel dropped at the same moment); no false alarm was sent.
