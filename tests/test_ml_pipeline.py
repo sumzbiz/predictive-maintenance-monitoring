@@ -243,6 +243,21 @@ def test_bundle_roundtrip_and_online_prediction(trained, tmp_path):
     assert unseen["h2"]["trained_on_host"] is True
 
 
+def test_no_predictions_for_a_host_whose_data_has_stopped(trained):
+    """2026-12-02: the live site's data stopped for 48 minutes, yet risks kept being published
+    for it (two false warnings). Only hosts with fresh data are scored."""
+    metrics, _, _, _, _, bundle = trained
+    now = START + 23 * 60
+    window = metrics[
+        (metrics["timestamp"] > now - features.HISTORY_S) & (metrics["timestamp"] <= now)
+    ]
+    assert set(predict_hosts(window, bundle, now=now)) == {"h1", "h2"}
+    stopped = window[~((window["host"] == "h2") & (window["timestamp"] > now - 300))]
+    fresh = predict_hosts(stopped, bundle, now=now)  # h2's data stopped 5 minutes ago
+    assert set(fresh) == {"h1"} and "failure_probability" in fresh["h1"]
+    assert predict_hosts(window, bundle, now=now + 600) == {}  # nothing observed for 10 min
+
+
 def test_predict_without_model_still_forecasts():
     metrics, _ = synthetic(hours=1)
     result = predict_hosts(metrics, None)

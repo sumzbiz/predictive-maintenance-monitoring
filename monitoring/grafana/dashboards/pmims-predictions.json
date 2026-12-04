@@ -26,10 +26,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(pmims:app_up, host)",
+          "query": "label_values(pmims:app_up{host=~\"cliens.*\"}, host)",
           "refId": "host"
         },
-        "definition": "label_values(pmims:app_up, host)",
+        "definition": "label_values(pmims:app_up{host=~\"cliens.*\"}, host)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,

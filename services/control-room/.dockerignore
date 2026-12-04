@@ -1,0 +1,7 @@
+# Not part of the image: Python caches written on the host (e.g. by pytest). Without this,
+# every test run changed the build context, so the next start rebuilt and recreated the
+# container (found 2026-12-05: it restarted the ML and fix services during a test).
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/

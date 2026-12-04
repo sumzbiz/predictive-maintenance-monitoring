@@ -8,8 +8,8 @@ Queries Prometheus for one host and a time window and draws, on a shared time ax
 and shades when PREDICTIVE alerts (orange) and REACTIVE alerts (red) were firing, plus the
 chaos start / failure moments from a labels file.
 
-  python scripts/export_panels.py --host target-1 --start 2026-11-26T18:10:00Z \
-      --end 2026-11-26T18:40:00Z --labels data/labels/e2e_events.jsonl --out docs/img/e2e_local.png
+  python scripts/export_panels.py --host cliens-local --start 2026-12-02T02:05:00Z \
+      --end 2026-12-02T02:30:00Z --labels data/labels/e2e_events.jsonl --out docs/img/e2e_copy.png
 """
 
 from __future__ import annotations

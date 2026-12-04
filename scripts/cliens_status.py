@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`make cliens-status`: is PMIMS seeing CLIENS, and what does it predict for it?
+"""`make status`: is PMIMS seeing CLIENS (live site + test copy), and what does it predict?
 
 Standard library only. Reads the local Prometheus (127.0.0.1:9090) and ML service (:8010).
 """
@@ -31,7 +31,7 @@ def main() -> int:
         # Seen after Docker Desktop restarted (PC sleep): containers that bind-mount single
         # files from WSL failed to start, so nothing was watching the site (docs/CLIENS.md).
         print("Prometheus is not running, so nothing is watching CLIENS right now.")
-        print("Restore it with:  make local-up && make cliens-up")
+        print("Restore it with:  make up")
         return 1
     print("Scrape health (1 = up):")
     for r in sorted(query('up{job=~"cliens.*"}'), key=lambda r: r["metric"]["job"]):

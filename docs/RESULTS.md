@@ -4,7 +4,17 @@ Every number in this file comes from an actual run (reports under `data/eval/`, 
 MLflow, or the Prometheus alert history). Nothing is estimated or invented. Sample sizes are
 small; they are stated next to every result.
 
-## 1. Local simulation – model evaluation (Phase 3)
+**What PMIMS watches today: the CLIENS website** (section 7 onwards): the live site on AWS and
+its production copy on this PC, where every failure test runs.
+
+> **Sections 1-6 were measured on the former lab** - two simulated servers (`target-1`,
+> `target-2`: a sample web app + load generator, locally and on PMIMS's own EC2 instances).
+> The lab was removed on 2026-12-05 when PMIMS became CLIENS-only; the exact code that produced
+> these numbers is kept at the git tag `lab-final`. They stay here as history: the lab's data
+> is still part of the training set (it holds most of the failure examples), and these sections
+> show how the method was developed and first evaluated.
+
+## 1. Local simulation – model evaluation (Phase 3) - former lab
 
 **Dataset:** 10 chaos episodes on 2 simulated hosts, 8 reached the failure condition
 (2 × disk_fill, 2 × memory_leak, 2 × cpu_spike, 2 × service_crash; fault ramps 12.7–18.5 min),
@@ -36,7 +46,7 @@ exists yet).
 * The first model version (F1 0.76) had been trained with the smoke-test faults labelled as
   "normal" – a labelling bug, fixed by excluding test windows (PROGRESS.md, problem 7).
 
-## 2. Local end-to-end test (Phase 4)
+## 2. Local end-to-end test (Phase 4) - former lab
 
 `scripts/e2e.py --scenario disk_fill --target target-1 --ramp-minutes 15`, model v2, DRY_RUN:
 
@@ -58,7 +68,7 @@ risk, forecast time-to-95 %; orange = predictive alert firing, red = reactive al
 grey line = fault start, red line = failure. The risk also stays above 0.5 for a few minutes
 after recovery – the "after-effect" limitation noted in §1.*
 
-## 3. AWS end-to-end test (Phase 5)
+## 3. AWS end-to-end test (Phase 5) - former lab
 
 Same test on the EC2 deployment (2 × t3.micro targets, t3.small monitoring), disk_fill on
 target-1 (1 GB `/data`), **forecast-only**: the locally trained classifier was disabled on AWS
@@ -86,7 +96,7 @@ alerts that were already firing (commit `0c642bc`).
 forecast falls below 60 min at ≈ 19:49 and ResourceExhaustionPredicted fires at 19:51, 9.7 min
 before the failure; DiskFull (red) fires only after it.*
 
-## 4. AWS evaluation (Phase 7)
+## 4. AWS evaluation (Phase 7) - former lab
 
 **Run:** `deploy/aws-datagen.sh` on the monitoring server, 2026-11-26 20:05 → 23:17 UTC: 12 chaos
 episodes on the two real EC2 targets (t3.micro), then export, training of an AWS-specific model
@@ -190,7 +200,7 @@ All results above were downloaded first (`data/aws/`, incl. the MLflow database,
 and container logs in `data/aws/backup/`); then `make destroy` removed all 44 resources
 (2026-11-27 ≈ 15:15 UTC).
 
-## 5. Enhancements after the evaluation (2026-11-30)
+## 5. Enhancements after the evaluation (2026-11-30) - former lab
 
 Two weaknesses found in §1–§4 were fixed and measured **on the same real datasets** (local
 simulation and the AWS run). Reproduce everything below with `make experiments`
@@ -262,7 +272,7 @@ and exported `pmims_ml_drift` for both healthy simulated hosts: worst signal mem
 0.45 – far below 4, as expected for a model in its own environment. The AWS model v1 predates
 the guard (no reference); the next AWS retrain creates one.
 
-## 6. Live remediation test – the fix really runs (local, 2026-12-01)
+## 6. Live remediation test – the fix really runs (local, 2026-12-01) - former lab
 
 Until now every remediation was DRY-RUN (decision logged, nothing executed). With the owner's
 OK the local stack ran once with `DRY_RUN=false`: `scripts/e2e.py --scenario disk_fill
@@ -314,3 +324,78 @@ Full method and tables: [docs/CLIENS.md](CLIENS.md#results-measured-on-2026-12-0
 | End to end, sudden crash | detected in 2.0 min, restarted automatically, 2 min 50 s down |
 | End to end, CPU overload | warned 10.3 min ahead; no automatic fix exists for CLIENS (logged) |
 | Found while watching | a deploy bug (home page 404 for ~1-2 min), fixed and verified |
+
+### 7.1 Model v4 on CLIENS, per failure type (shown on the Control Room's Results tab)
+
+Timeline cross-validation (every row scored by a model that never saw it), data of 2026-12-01/02:
+9 failure tests on the copy (3 memory leaks, 3 CPU overloads, 3 sudden crashes) and 4.7 h of the
+live site's normal running. Source: `data/eval/20261202-020451-cliens/episodes.csv` (each test),
+`metrics_by_group.json` (per host group) and docs/CLIENS.md (results section 5).
+
+| | Memory leak | CPU overload | Sudden API crash |
+| --- | --- | --- | --- |
+| tests on the copy | 3 | 3 | 3 |
+| predicted before the failure | 3/3 | 3/3 | - (no build-up: excluded from training) |
+| AI warning lead time (each test) | 9.6 / 12.7 / 10.5 min | 14.9 / 11.4 / 10.0 min | - |
+| median lead time | **10.5 min** | **11.4 min** | - |
+| classic threshold alarm | never fired | never fired | the API-down alarm, 2.0 min after the crash (end to end) |
+
+All 6 build-up failures predicted in advance: **6 / 6**, median **10.9 min** before the failure;
+F1 on the copy **0.912**. On the live site (normal running only): **1 false alarm in 4.7 h**,
+where the PMIMS-only model (v3) had an alert on for 59.6 min of every hour.
+
+Medians: leaks 9.59 / 12.68 / 10.48 -> 10.5; CPU 14.92 / 11.38 / 10.04 -> 11.4; all six -> 10.9.
+
+### 7.2 After PMIMS became CLIENS-only (2026-12-05)
+
+End-to-end tests on the copy with the new setup (model v4, live fixes for the copy; reports in
+`data/e2e/`, times UTC on 2026-12-04):
+
+| Test | Fault | Detected / warned | Automatic fix | Outcome |
+| --- | --- | --- | --- | --- |
+| Website down (`make e2e SCENARIO=web_down RAMP=1`) | test started 19:28:47, web server stopped after its 1-min ramp | failure seen 19:30:04; `CliensSiteDown` 1.1 min after the failure (19:31:11) | `restart_web` 1.6 min after the failure (19:31:40, HTTP 204 in 0.43 s) | site back 19:31:53: **1.9 min down** (measured while the test ran); all 3 checks PASS |
+| Memory leak (`make e2e SCENARIO=memory_leak RAMP=15`) | started 19:33:05, the API's memory grows for 15 min | `FailurePredicted` (memory_leak, 64 % sure) firing 19:37:00, **3.9 min after the start**; the memory forecast warning followed at 19:38 | `restart_container` 56 s after the warning (19:37:56, HTTP 204 in 5.3 s) | **failure prevented**: not reached in the 22.5-min test window, highest risk 67 %; all 3 checks PASS |
+
+* **Memory:** 22 % of the API's 1.7 GB at the start, 39 % when the warning fired, 18 % right
+  after the restart and flat until the end (the leak's agent runs inside the API container, so
+  the restart ended it).
+* **What the fix itself costs:** the API restart made the API unavailable for about 15-30 s
+  (one failed readiness check at 19:38:04, OK again 19:38:19; Prometheus could not scrape it
+  19:38:07-19:38:37, so `AppDown` stayed pending and never fired). The home page stayed up.
+* **Two tests at once.** At 19:46:43, during the leak test's waiting phase, a *Website down* test
+  was started from the Control Room on the same copy. The `CliensSiteDown` alarm in the leak
+  test's report (19:49:18) belongs to that test, not to the leak. The leak's warning and fix
+  came before 19:46, and the restart had already ended the leak (its agent runs inside the API
+  container); stopping the web server does not touch the API's memory. Since then a test does
+  not start while another one is running on the copy, whichever tool started it
+  (`chaos/run.py`, PROGRESS 2026-12-05).
+* **That second test was cut short, and PMIMS repaired the site on its own.** Its web server
+  stopped at 19:47:46 and the outside check failed from 19:47:48; `CliensSiteDown` fired at
+  19:49:04. At 19:49:35 the test's own process was killed (the Control Room container, in which
+  it runs, was being rebuilt), so nothing was left to restart the web server. PMIMS's
+  `restart_web` ran at 19:49:46, 1.7 min after the failure was seen (19:48:02), and the outside
+  check was OK again at 19:49:58: **2.2 min down**. This is the unplanned case the automatic
+  repair exists for: nothing else would have brought the site back.
+* The `lead time` printed by the end-to-end script for a prevented failure measured the time to
+  the end of the test, not to a failure; it is not used here, and the script now reports a lead
+  time only when a failure happened.
+
+**The live website since model v4 went live** (2026-12-02 02:07 to 2026-12-04 20:31 UTC,
+Prometheus alert history; read-only):
+
+| | |
+| --- | --- |
+| hours with the site's data | **4.1 h** of 66 h: 2 Dec 02:07-03:15, 08:59-10:08, 10:57-11:41; 4 Dec 19:28-20:31. PMIMS was not running most of the rest (PC off or asleep, or Docker stopped; Prometheus itself ran 5.9 h) |
+| AI warnings (`FailurePredicted`) on the site's data | **none** |
+| AI warnings in total | 3: 02:07 (1 min, the old model's warning still on at the switch to v4) and **10:13 and 10:23-10:25 on 2 Dec, both cpu_spike, both while no data arrived from the site** |
+| site not reachable from this PC | 2 Dec 10:03, 10:11-10:56, 13:06-13:13: the tunnel and the outside check failed together (this PC's connection or the instance itself; one vantage point cannot tell which, or whether visitors were affected) |
+| automatic fixes on the live site | none ran; the two cpu_spike warnings asked for `scale_out_app`, which failed ("not available on cliens") - that action has since been removed (CPU = notify only) |
+
+**The two cpu_spike warnings were made without data.** From 10:08:30 to 10:56:45 no data arrived
+from the site, yet the ML service kept publishing risks for it, up to 55 %. A replay of that
+period with the stored data and model v4 gives a steady 24 % for the site's last row, so the 55 %
+peaks cannot be reproduced afterwards; either way these were predictions for a host with no
+current data. Fixed on 2026-12-05: a host whose newest data is older than 2 minutes gets no
+predictions, and its old values are withdrawn so no alert can fire on them. Replayed with the
+fix: no predictions for the site from 10:10 to 10:57, so neither warning would have been raised;
+they returned at 10:57, when the data did.

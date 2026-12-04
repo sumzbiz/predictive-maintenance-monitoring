@@ -1,17 +1,20 @@
 """Tests for the Control Room: status rules, the plain-English feed, demo safety, the API."""
 
 import json
+import re
 import signal
+import subprocess
 from pathlib import Path
 
 import pytest
+import run as chaos
 from control_room import demo, incident, model_card, story
 from control_room.demo import DemoError, DemoRunner
 
 HEALTHY = {"cpu": 0.1, "memory": 0.15, "disk": 0.01, "app_up": 1, "risk": 0.1}
 
 
-def alert(name="FailurePredicted", host="target-1", kind="predictive", state="firing", **extra):
+def alert(name="FailurePredicted", host="cliens-local", kind="predictive", state="firing", **extra):
     return {
         "alertname": name,
         "host": host,
@@ -39,19 +42,32 @@ def test_host_status_rules():
 
 def test_alert_and_action_sentences_are_plain_english():
     text = story.describe_alert(alert(confidence="89%"), True)["text"]
-    assert text == "AI predicts a full disk on Server 1 within 30 minutes (89% sure)"
+    assert text == "AI predicts a full disk on CLIENS test copy within 30 minutes (89% sure)"
     exhaust = alert("ResourceExhaustionPredicted", resource="disk", predicted_time="in 12m 0s")
-    assert story.describe_alert(exhaust, True)["text"] == "Server 1: disk will be full in 12m 0s"
-    assert story.describe_alert(alert(), False)["text"] == "Server 1: the AI warning has ended"
-    done = {"host": "target-2", "action": "clean_old_logs", "outcome": "success"}
-    assert story.describe_action(done)["text"].startswith("Auto-fix on Server 2: deleted old log")
+    assert (
+        story.describe_alert(exhaust, True)["text"]
+        == "CLIENS test copy: disk will be full in 12m 0s"
+    )
+    assert (
+        story.describe_alert(alert(), False)["text"] == "CLIENS test copy: the AI warning has ended"
+    )
+    done = {"host": "cliens", "action": "clean_old_logs", "outcome": "success"}
+    assert story.describe_action(done)["text"].startswith(
+        "Auto-fix on CLIENS website: freed disk space"
+    )
     dry = story.describe_action({**done, "outcome": "dry_run"})["text"]
-    assert "would have deleted" in dry and "nothing changed" in dry
+    assert "would have freed" in dry and "nothing changed" in dry
+    # An alert about PMIMS itself has no host: name the part, never "unknown".
+    platform = {"host": "unknown", "alertname": "TargetDown", "outcome": "skipped",
+                "summary": "ml-service on ml-service:8000 is down"}  # fmt: skip
+    assert story.describe_action(platform)["text"] == (
+        "PMIMS: ml-service on ml-service:8000 is down - the team is notified"
+    )
 
 
 # ---------------------------------------------------------------- the feed tells each change once
 def hosts(status="healthy", reason="ok"):
-    return {"target-1": {"status": status, "reason": reason}}
+    return {"cliens-local": {"status": status, "reason": reason}}
 
 
 def texts(log):
@@ -64,16 +80,16 @@ def test_feed_story_prevented_by_auto_fix():
     assert texts(log) == []
     log.update(hosts("at_risk"), [alert(confidence="90%")], [], now=10)
     log.update(hosts("at_risk"), [alert(confidence="90%")], [], now=13)  # no duplicate
-    fix = {"ts": 15, "host": "target-1", "action": "clean_old_logs", "outcome": "success"}
+    fix = {"ts": 15, "host": "cliens-local", "action": "clean_old_logs", "outcome": "success"}
     log.update(hosts("at_risk"), [alert()], [fix], now=16)
     log.update(hosts(), [], [fix], now=20)  # alert cleared, healthy again...
     log.update(hosts(), [], [fix], now=50)  # ...but not long enough yet
     assert not any("safe again" in t for t in texts(log))
     log.update(hosts(), [], [fix], now=81)
     feed = texts(log)
-    assert feed[0] == "Server 1 is safe again - the auto-fix PREVENTED the failure"
+    assert feed[0] == "CLIENS test copy is safe again - the auto-fix PREVENTED the failure"
     assert sum("AI predicts" in t for t in feed) == 1
-    assert any("deleted old log files" in t for t in feed)
+    assert any("freed disk space" in t for t in feed)
     assert any("the AI warning has ended" in t for t in feed)
 
 
@@ -84,8 +100,8 @@ def test_feed_story_failure_and_recovery_is_told_honestly():
     log.update(hosts(), [], [], now=20)
     log.update(hosts(), [], [], now=90)
     feed = texts(log)
-    assert feed[-1] == "Server 1 has FAILED: the disk is full"
-    assert feed[0] == "Server 1 has recovered and is healthy again"  # not "prevented"
+    assert feed[-1] == "CLIENS test copy has FAILED: the disk is full"
+    assert feed[0] == "CLIENS test copy has recovered and is healthy again"  # not "prevented"
 
 
 def test_feed_ignores_risk_blips_without_an_alert():
@@ -100,20 +116,24 @@ def test_feed_ignores_risk_blips_without_an_alert():
 def test_feed_hides_bookkeeping_and_old_history():
     log = story.EventLog()
     now = 100_000
-    fix = {"host": "target-1", "action": "clean_old_logs", "outcome": "success"}
+    fix = {"host": "cliens-local", "action": "clean_old_logs", "outcome": "success"}
     records = [
         {**fix, "ts": now - 7 * 3600},  # older than the feed's history window
         {**fix, "ts": now - 60},
         {**fix, "ts": now - 30, "outcome": "skipped", "status": "resolved", "reason": "resolved"},
     ]
     log.update(hosts(), [], records, now)
-    assert texts(log) == ["Auto-fix on Server 1: deleted old log files to free disk space - done"]
+    assert texts(log) == [
+        "Auto-fix on CLIENS test copy: freed disk space (unused images, oversized logs) - done"
+    ]
 
 
 def test_pipeline_stage():
-    h = {"target-1": {"status": "healthy", "risk": 0.1}}
+    h = {"cliens-local": {"status": "healthy", "risk": 0.1}}
     assert story.pipeline_stage(h, [], [], now=100) == 2
-    assert story.pipeline_stage({"target-1": {"status": "at_risk", "risk": 0.7}}, [], [], 100) == 3
+    assert (
+        story.pipeline_stage({"cliens-local": {"status": "at_risk", "risk": 0.7}}, [], [], 100) == 3
+    )
     assert story.pipeline_stage(h, [alert()], [], now=100) == 4
     assert story.pipeline_stage(h, [alert()], [{"ts": 90}], now=100) == 5
     assert story.pipeline_stage(h, [], [{"ts": 0}], now=1000) == 2  # old fixes do not count
@@ -125,7 +145,7 @@ def write_events(path, *events):
 
 
 def test_incident_reads_label_files_and_picks_the_newest(tmp_path):
-    base = {"scenario": "disk_fill", "host": "target-1"}
+    base = {"scenario": "disk_fill", "host": "cliens-local"}
     write_events(
         tmp_path / "e2e_events.jsonl",
         {**base, "event": "start", "episode_id": "a", "ts": 100, "ramp_seconds": 900},
@@ -142,12 +162,12 @@ def test_incident_reads_label_files_and_picks_the_newest(tmp_path):
     assert old["source"] == "an end-to-end test" and old["failure_reached"] is False
 
 
-EP = {"episode_id": "e", "scenario": "disk_fill", "host": "target-1", "start": 1000.0}
+EP = {"episode_id": "e", "scenario": "disk_fill", "host": "cliens-local", "start": 1000.0}
 
 
 def test_incident_prevented_only_with_a_real_fix():
     ep = {**EP, "stop": 2350.0, "recovered": 2351.0}
-    fix = {"ts": 1234, "host": "target-1", "outcome": "success", "status": "firing"}
+    fix = {"ts": 1234, "host": "cliens-local", "outcome": "success", "status": "firing"}
     s = incident.summarise(ep, warned_at=1202.0, actions=[fix], now=3000)
     assert s["outcome"] == "prevented" and s["headline"] == "Failure prevented"
     assert "3.4 minutes after the problem began" in s["detail"]
@@ -174,18 +194,35 @@ def test_incident_failure_outcomes_and_running():
     assert incident.summarise(EP, None, [], now=1000 + 3 * 3600)["outcome"] == "unknown"
 
 
+def test_incident_sudden_failure_repaired_automatically():
+    ep = {**EP, "scenario": "web_down", "failure": 1100.0, "stop": 1190.0, "recovered": 1200.0}
+    fix = {"ts": 1160, "host": "cliens-local", "outcome": "success", "status": "firing"}
+    s = incident.summarise(ep, warned_at=None, actions=[fix], now=3000)
+    assert s["outcome"] == "failed_fixed"
+    assert s["headline"] == "Sudden failure, repaired automatically"
+    assert "60 seconds after the failure" in s["detail"] and "Down for" in s["detail"]
+    dry = incident.summarise(ep, None, [{**fix, "outcome": "dry_run"}], now=3000)
+    assert dry["outcome"] == "failed"  # test mode: no claim of a repair
+
+
 def test_recent_fix_for_the_server_card():
     from control_room import main
 
     acts = [
-        {"ts": 900, "host": "target-1", "action": "clean_old_logs", "outcome": "success"},
-        {"ts": 950, "host": "target-1", "action": "x", "outcome": "skipped"},
-        {"ts": 960, "host": "target-1", "action": "x", "outcome": "success", "status": "resolved"},
+        {"ts": 900, "host": "cliens-local", "action": "clean_old_logs", "outcome": "success"},
+        {"ts": 950, "host": "cliens-local", "action": "x", "outcome": "skipped"},
+        {
+            "ts": 960,
+            "host": "cliens-local",
+            "action": "x",
+            "outcome": "success",
+            "status": "resolved",
+        },
     ]
-    fix = main.recent_fix(acts, "target-1", now=1000)
-    assert fix["live"] and fix["text"].startswith("deleted old log files")
-    assert main.recent_fix(acts, "target-1", now=900 + 901) is None  # older than 15 min
-    assert main.recent_fix(acts, "target-2", now=1000) is None
+    fix = main.recent_fix(acts, "cliens-local", now=1000)
+    assert fix["live"] and fix["text"].startswith("freed disk space")
+    assert main.recent_fix(acts, "cliens-local", now=900 + 901) is None  # older than 15 min
+    assert main.recent_fix(acts, "cliens", now=1000) is None
 
 
 # ---------------------------------------------------------------- inside the AI
@@ -222,41 +259,76 @@ class FakeProc:
         self.signals.append(sig)
 
 
-def runner(tmp_path, enabled=True):
-    calls = []
+def runner(tmp_path, enabled=True, elsewhere=""):
+    """A DemoRunner with fake processes. `elsewhere`: what chaos/run.py --check reports
+    (a test started by another tool that is still running), empty = the copy is free."""
+    calls, checks = [], []
 
     def popen(cmd, **kwargs):
         calls.append((cmd, kwargs))
         return FakeProc()
 
-    return DemoRunner(tmp_path, enabled, ramp_minutes=10, popen=popen, clock=lambda: 1000.0), calls
+    def run(cmd, **kwargs):
+        checks.append(cmd)
+        code = demo.BUSY_EXIT if elsewhere else 0
+        return subprocess.CompletedProcess(cmd, code, stdout=f"{elsewhere}\n", stderr="")
+
+    r = DemoRunner(tmp_path, enabled, ramp_minutes=10, popen=popen, run=run, clock=lambda: 1000.0)
+    r.checks = checks
+    return r, calls
 
 
-def test_demo_only_fixed_scenarios_one_at_a_time(tmp_path):
+def test_demo_only_fixed_scenarios_on_the_copy_one_at_a_time(tmp_path):
     r, calls = runner(tmp_path)
     with pytest.raises(DemoError):
-        r.start("rm -rf /", "target-1")
-    with pytest.raises(DemoError):
-        r.start("disk_fill", "some-other-host")
-    status = r.start("disk_fill", "target-2")
-    assert status["running"] and status["title"] == "Fill the disk"
+        r.start("rm -rf /", "cliens-local")
+    with pytest.raises(DemoError, match="live site is never tested"):
+        r.start("memory_leak", "cliens")  # the live website can never be a test target
+    status = r.start("memory_leak", "cliens-local")
+    assert status["running"] and status["title"] == "Memory leak"
+    assert status["sudden"] is False and status["ramp_minutes"] == 10
     cmd = calls[0][0]
     assert cmd[:3] == ["python3", "-u", "chaos/run.py"]
+    assert cmd[cmd.index("--env") + 1] == "cliens-local"
     assert cmd[cmd.index("--labels") + 1] == "data/labels/demo_events.jsonl"  # kept out of training
     assert calls[0][1]["cwd"] == tmp_path
     with pytest.raises(DemoError, match="already running"):
-        r.start("cpu_spike", "target-1")
+        r.start("cpu_spike", "cliens-local")
     assert r.stop() and r.proc.signals == [signal.SIGTERM]
     r.proc.returncode = 0
     assert not r.status()["running"] and r.status()["stopped_by_user"]
 
 
-def test_demo_disabled_outside_the_lab(tmp_path):
+def test_demo_waits_for_a_test_started_elsewhere(tmp_path):
+    """make e2e / make chaos / data-gen do not go through this runner: chaos/run.py --check
+    tells whether one of them is still running on the copy, and then nothing starts."""
+    r, calls = runner(tmp_path, elsewhere="memory_leak test from make e2e, started 19:33 UTC")
+    with pytest.raises(DemoError, match="memory_leak test from make e2e, started 19:33 UTC"):
+        r.start("web_down", "cliens-local")
+    assert calls == [] and not r.running()
+    check = r.checks[0]
+    assert check[:3] == ["python3", "-u", "chaos/run.py"] and check[-1] == "--check"
+    assert check[check.index("--target") + 1] == "cliens-local"
+    assert demo.BUSY_EXIT == chaos.BUSY_EXIT  # the exit code both sides agree on
+    free, calls = runner(tmp_path)
+    assert free.start("web_down", "cliens-local")["running"] and len(calls) == 1
+
+
+def test_sudden_tests_fail_after_one_minute(tmp_path):
+    r, calls = runner(tmp_path)
+    status = r.start("web_down", "cliens-local")
+    assert status["sudden"] is True and status["ramp_minutes"] == demo.SUDDEN_RAMP_MINUTES == 1.0
+    cmd = calls[0][0]
+    assert float(cmd[cmd.index("--ramp-minutes") + 1]) == 1.0
+
+
+def test_demo_can_be_switched_off(tmp_path):
     r, calls = runner(tmp_path, enabled=False)
     with pytest.raises(DemoError, match="switched off"):
-        r.start("disk_fill", "target-1")
+        r.start("memory_leak", "cliens-local")
     assert calls == [] and r.stop() is False
-    assert set(demo.SCENARIOS) == {"disk_fill", "memory_leak", "cpu_spike", "service_crash"}
+    assert set(demo.SCENARIOS) == {"memory_leak", "cpu_spike", "service_crash", "web_down"}
+    assert demo.TARGETS == ("cliens-local",)
 
 
 # ---------------------------------------------------------------- API + page
@@ -274,9 +346,9 @@ def test_api_serves_page_results_and_rejects_bad_demo(monkeypatch):
         assert client.get("/static/style.css").headers["cache-control"] == "no-cache"
         assert "cache-control" not in client.get("/api/health").headers
         results = client.get("/api/results").json()
-        assert results["headline"]["predicted"] == "12 / 12"
+        assert results["headline"]["predicted"] == "6 / 6" and results["headline"]["sentence"]
         assert client.get("/api/state").json() == {"ready": False}
-        bad = client.post("/api/demo", json={"scenario": "disk_fill", "target": "target-1"})
+        bad = client.post("/api/demo", json={"scenario": "memory_leak", "target": "cliens-local"})
         assert bad.status_code == 409  # DEMO_ENABLED is not set in tests
 
 
@@ -285,25 +357,26 @@ async def _no_loop():
 
 
 def test_results_numbers_match_the_results_document():
-    """Every headline number on the page must appear in docs/RESULTS.md."""
+    """Every number on the Results tab must appear in docs/RESULTS.md section 7 (CLIENS)."""
     root = Path(__file__).resolve().parents[1]
     results = json.loads((root / "services/control-room/control_room/results.json").read_text())
     doc = (root / "docs/RESULTS.md").read_text(encoding="utf-8")
-    assert "12 / 12" in doc and str(results["headline"]["lead_min"]) in doc
-    for row in results["lead_by_failure"]["rows"]:
-        assert f"+{row['ai_min']}" in doc
-    for test in results["tests"]:
-        minutes = test["result"].split()[1]
-        assert f"{minutes} min" in doc
+    cliens = doc[doc.index("## 7. ") :]
+    texts = [results["headline"]["predicted"], results["headline"]["sentence"]]
+    texts += [c["value"] for c in results["cards"]] + [t["result"] for t in results["tests"]]
+    numbers = {n for text in texts for n in re.findall(r"\d+(?:\.\d+)?", text)}
+    numbers |= {str(r["ai_min"]) for r in results["lead_by_failure"]["rows"] if r["ai_min"]}
+    missing = sorted(n for n in numbers if n not in cliens)
+    assert not missing, f"numbers on the page but not in RESULTS.md section 7: {missing}"
 
 
 def test_host_metrics_hides_far_forecasts():
     from control_room import main
 
     values = {k: {} for k in main.QUERIES}
-    values["tte_disk_h"] = {"target-1": 0.2}
-    values["tte_memory_h"] = {"target-1": 168.0}
-    m = main.host_metrics(values, "target-1", {"most_likely_failure": "disk_fill"})
+    values["tte_disk_h"] = {"cliens-local": 0.2}
+    values["tte_memory_h"] = {"cliens-local": 168.0}
+    m = main.host_metrics(values, "cliens-local", {"most_likely_failure": "disk_fill"})
     assert m["tte_disk_min"] == 12.0 and m["tte_memory_min"] is None
     assert m["likely_text"] == "a full disk"
 
@@ -324,12 +397,12 @@ def test_alerts_held_back_by_alertmanager_are_not_shown():
         alert(host="cliens"),  # FailurePredicted: inhibited for an untrained host
         alert(name="AnomalyDetected", host="cliens", failure_type="unknown"),
         alert(name="ResourceExhaustionPredicted", host="cliens"),  # forecast: kept
-        alert(host="target-1"),  # trained host: kept
+        alert(host="cliens-local"),  # trained host: kept
     ]
     kept = story.held_back(alerts, {"cliens"})
     assert [(a["alertname"], a["host"]) for a in kept] == [
         ("ResourceExhaustionPredicted", "cliens"),
-        ("FailurePredicted", "target-1"),
+        ("FailurePredicted", "cliens-local"),
     ]
 
 
@@ -347,14 +420,14 @@ def test_host_metrics_passes_the_trained_flag_through():
 
     values = {k: {} for k in main.QUERIES}
     assert main.host_metrics(values, "cliens", {"trained_on_host": False})["trained"] is False
-    assert main.host_metrics(values, "target-1", {})["trained"] is None  # no model loaded
+    assert main.host_metrics(values, "cliens-local", {})["trained"] is None  # no model loaded
 
 
 def test_pipeline_ignores_the_held_back_risk_of_an_untrained_host():
     hosts = {
-        "target-1": {"status": "healthy", "risk": 0.05, "trained": True},
+        "cliens-local": {"status": "healthy", "risk": 0.05, "trained": True},
         "cliens": {"status": "healthy", "risk": 0.74, "trained": False},
     }
     assert story.pipeline_stage(hosts, [], [], now=1000.0) == 2
-    hosts["target-1"]["risk"] = 0.6
+    hosts["cliens-local"]["risk"] = 0.6
     assert story.pipeline_stage(hosts, [], [], now=1000.0) == 3

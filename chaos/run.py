@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""PMIMS chaos orchestrator - run ONE chaos episode against one target and label it.
+"""PMIMS chaos orchestrator - run ONE failure test on the CLIENS production copy and label it.
+
+ONLY the copy on this PC (host `cliens-local`, Cliens-main `npm run prod:up`) can be targeted:
+the executor refuses every other host, so the live site is never touched by a test.
 
 An episode:
-  1. `start`     the fault starts ramping up on the target                 (label event)
-  2. `failure`   Prometheus shows the HARD failure condition for the first time (label event)
-                 (same thresholds as the classic alerts: disk >= 95 %, memory >= 95 % or an
-                 OOM kill, CPU >= 90 %, app down)
-  3. the failure is held for --hold-minutes (so reactive alerts can fire, for comparison)
-  4. `stop`      the fault is removed                                       (label event)
-  5. `recovered` the host is healthy again                                  (label event)
+  1. `start`     the fault starts (a gradual ramp, or normal running before a sudden fault) (label)
+  2. `failure`   Prometheus shows the HARD failure condition for the first time         (label)
+                 (memory >= 95 % or an OOM kill, CPU >= 90 %, API down, site not answering)
+  3. the failure is held for --hold-minutes (so the alarms and automatic fixes can act)
+  4. `stop`      the fault is removed                                                   (label)
+  5. `recovered` the host is healthy again                                              (label)
+  6. `finished`  this test is over: the copy is free for the next one
 
-Label events are appended to data/labels/chaos_events.jsonl. The ML phase uses them as ground
-truth: "failure" gives the exact failure time, so we can measure how many minutes BEFORE it a
-model raised its prediction (the lead time).
+Label events are appended to data/labels/cliens_events.jsonl. The ML pipeline uses them as
+ground truth: "failure" gives the exact failure time, so we can measure how many minutes
+BEFORE it a model raised its prediction (the lead time).
+
+One test at a time: a test does not start while another one (from any label file: the
+Control Room, `make e2e`, data generation) is still running on the copy (`running_test`).
 
 Examples:
-  python3 chaos/run.py --scenario disk_fill --target target-1
-  python3 chaos/run.py --scenario cpu_spike --target target-2 --ramp-minutes 3 --hold-minutes 1
+  python3 chaos/run.py --scenario memory_leak
+  python3 chaos/run.py --scenario web_down --ramp-minutes 1 --hold-minutes 3
 
 Standard library only. Grafana credentials (for the episode annotation) are read from .env.
 """
@@ -39,12 +45,21 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-UTC = dt.timezone.utc  # noqa: UP017 - dt.UTC needs Python 3.11; AWS hosts have 3.9
+UTC = dt.UTC
 
 REPO = Path(__file__).resolve().parent.parent
 AGENT = REPO / "chaos" / "agent.py"
-DEFAULT_LABELS = REPO / "data" / "labels" / "chaos_events.jsonl"
-SCENARIO_NAMES = ("disk_fill", "memory_leak", "cpu_spike", "service_crash")
+DEFAULT_LABELS = REPO / "data" / "labels" / "cliens_events.jsonl"
+SCENARIO_NAMES = ("memory_leak", "cpu_spike", "service_crash", "web_down")
+COPY_HOST = "cliens-local"  # the only host a test may target
+RECOVERY_WAIT_S = 600.0  # after the fault is removed, wait up to 10 min for the host to recover
+BUSY_EXIT = 3  # exit code: another test is still running on the copy (one test at a time)
+# Who started a test, by the label file it writes (for the "another test is running" message).
+LABEL_SOURCES = {
+    "demo_events.jsonl": "the Control Room",
+    "e2e_events.jsonl": "make e2e",
+    "cliens_events.jsonl": "make chaos / data-gen",
+}
 
 
 def log(message: str) -> None:
@@ -52,16 +67,27 @@ def log(message: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Executors: HOW commands reach a target. Scenarios only use these primitives, so the same
-# scenarios run locally (docker) and on AWS (SSM Run Command, added in Phase 5).
+# Executor: HOW commands reach the copy. Scenarios only use these primitives.
 # ---------------------------------------------------------------------------
-class LocalDockerExecutor:
-    """Targets are containers: pmims-<target>-app (the simulated host)."""
+class CliensCopyExecutor:
+    """The CLIENS production copy on this PC (compose project `cliens-prod-local`).
 
-    env = "local"
-    data_dir = "/data"
-    image = "pmims/sample-app:local"
-    agent_path = "/tmp/pmims_agent.py"  # noqa: S108 - path inside the target container
+    Every container name is a constant below; the target must be `cliens-local`, so nothing
+    a caller passes can reach another container, and the live site (on AWS) is unreachable
+    from here by construction. Before a fault starts the copy's API is capped like the t3.small
+    the real site runs on (`make up` applies the same cap when it starts the copy), so a memory
+    leak can never take this PC's memory and the ratios mean what they mean on the real host.
+    Not offered: a disk fill (the copy's disk is Docker Desktop's own, shared with every other
+    project) and a gradual service degradation (CLIENS has no fault switch: crashes are sudden).
+    """
+
+    env = "cliens-local"
+    data_dir = "/tmp"  # noqa: S108 - inside the copy's API container
+    agent_path = "/tmp/pmims_agent.py"  # noqa: S108 - inside the copy's API container
+    API = "cliens-prod-local-api-1"
+    WEB = "cliens-prod-local-web-1"
+    # t3.small: 2 vCPUs; 1700 MB for the API leaves ~300 MB of the 2 GiB for db, web, exporters.
+    LIMITS = ("--cpus", "2", "--memory", "1700m", "--memory-swap", "1700m")
 
     def __init__(self, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run):
         self.runner = runner
@@ -69,16 +95,16 @@ class LocalDockerExecutor:
     def docker(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         return self.runner(["docker", *args], check=check, capture_output=True, text=True)
 
-    @staticmethod
-    def app_container(target: str) -> str:
-        return f"pmims-{target}-app"
+    def app_container(self, target: str) -> str:
+        if target != COPY_HOST:
+            raise ValueError(f"failure tests only target {COPY_HOST!r}, not {target!r}")
+        return self.API
 
-    @staticmethod
-    def volume(target: str) -> str:
-        return f"pmims-local_{target.replace('-', '')}-data"  # target-1 -> target1-data
+    def prepare(self, target: str) -> None:
+        self.docker("update", *self.LIMITS, self.app_container(target))
 
     def agent_start(self, target: str, args: list[str]) -> None:
-        """Start the agent detached inside the target (the fault keeps running)."""
+        """Start the agent detached inside the copy's API (the fault keeps running)."""
         container = self.app_container(target)
         self.docker("cp", str(AGENT), f"{container}:{self.agent_path}")  # /tmp resets on restart
         self.docker("exec", "-d", container, "python3", self.agent_path, *args)
@@ -89,67 +115,19 @@ class LocalDockerExecutor:
             "exec", container, "python3", self.agent_path, "stop", "--name", name, check=False
         )
 
-    def helper_start(self, target: str, name: str, args: list[str]) -> None:
-        """Run the agent in a separate container that shares the target's data disk.
-
-        Used for disk fill: files on the tmpfs "disk" are RAM, and RAM is charged to the
-        cgroup that writes it. Writing from the app container would also fill its 256 MB
-        memory limit and mix two failure types. A helper keeps the scenarios independent,
-        and it is realistic: on a real host the runaway writer is often another process.
-        """
-        helper = f"pmims-chaos-{target}-{name}"
-        self.docker("rm", "-f", helper, check=False)
-        self.docker(
-            "create", "--rm", "--name", helper,
-            "--no-healthcheck",  # the app image's health check does not apply to the helper
-            "--label", "pmims.project=pmims", "--label", f"pmims.host={target}",
-            "--label", "pmims.role=chaos",
-            "-v", f"{self.volume(target)}:{self.data_dir}",
-            self.image, "python3", self.agent_path, *args,
-        )  # fmt: skip
-        self.docker("cp", str(AGENT), f"{helper}:{self.agent_path}")
-        self.docker("start", helper)
-
-    def helper_stop(self, target: str, name: str) -> None:
-        # SIGTERM -> the agent deletes its files, then the container removes itself (--rm).
-        self.docker("stop", "-t", "30", f"pmims-chaos-{target}-{name}", check=False)
-
     def stop_app(self, target: str) -> None:
         self.docker("stop", self.app_container(target))
 
     def start_app(self, target: str) -> None:
         self.docker("start", self.app_container(target), check=False)
 
+    def stop_web(self, target: str) -> None:
+        self.app_container(target)  # validates the target
+        self.docker("stop", self.WEB)
 
-class CliensLocalExecutor(LocalDockerExecutor):
-    """The CLIENS local production copy (`npm run prod:up` in Cliens-main) - NEVER the live site.
-
-    The only target is host `cliens-local`, i.e. the copy's API container. Before a fault starts
-    the container is capped like the t3.small the real site runs on (`docker update`, undone by
-    recreating the container), so a memory leak can never take this PC's memory. Not offered:
-    disk_fill (the copy's disk is Docker Desktop's own, shared with every other project) and
-    the gradual service degradation (CLIENS has no fault switch: the crash is sudden).
-    """
-
-    env = "cliens-local"
-    data_dir = "/tmp"  # noqa: S108 - inside the copy's API container
-    API = "cliens-prod-local-api-1"
-    # t3.small: 2 vCPUs; 1700 MB for the API leaves ~300 MB of the 2 GiB for db, web, exporters.
-    LIMITS = ("--cpus", "2", "--memory", "1700m", "--memory-swap", "1700m")
-
-    def app_container(self, target: str) -> str:
-        if target != "cliens-local":
-            raise ValueError(f"the CLIENS executor only targets 'cliens-local', not {target!r}")
-        return self.API
-
-    def prepare(self, target: str) -> None:
-        self.docker("update", *self.LIMITS, self.app_container(target))
-
-    def helper_start(self, target: str, name: str, args: list[str]) -> None:
-        raise ValueError("disk_fill is not run against CLIENS (shared Docker Desktop disk)")
-
-    def helper_stop(self, target: str, name: str) -> None:
-        """Nothing to stop: helper_start never starts anything here."""
+    def start_web(self, target: str) -> None:
+        self.app_container(target)
+        self.docker("start", self.WEB, check=False)
 
 
 # ---------------------------------------------------------------------------
@@ -161,70 +139,65 @@ class Scenario:
     failure_expr: str  # PromQL, formatted with host=...; any result = failure
     default_hold_minutes: float
     description: str
+    # Sudden: normal running for the whole "ramp", then the part simply stops. No build-up, so
+    # nothing to predict: these tests measure detection + automatic fix, and are kept out of
+    # the classifier's training (scripts/cliens_train.py).
+    sudden: bool = False
 
     def failure_query(self, host: str) -> str:
         return self.failure_expr.format(host=host)
 
     def start(self, ex, target: str, ramp_s: float) -> None:
+        ex.prepare(target)  # cap the copy's API like the real t3.small first
         ramp = ["--ramp-seconds", str(int(ramp_s))]
-        if getattr(ex, "env", None) == "cliens-local":
-            ex.prepare(target)  # cap the copy's API like the real t3.small first
-            if self.name == "service_crash":
-                return  # no fault switch in CLIENS: the API simply dies at the end of the ramp
-        if self.name == "disk_fill":
-            args = ["fill", "--name", self.name, "--dir", f"{ex.data_dir}/logs/archive", *ramp]
-            ex.helper_start(target, self.name, args)
-        elif self.name == "memory_leak":
+        if self.name == "memory_leak":
             ex.agent_start(target, ["leak", "--name", self.name, *ramp])
         elif self.name == "cpu_spike":
             ex.agent_start(target, ["cpu", "--name", self.name, *ramp])
-        elif self.name == "service_crash":
-            fault_file = f"{ex.data_dir}/chaos/fault.json"
-            ex.agent_start(target, ["fault", "--name", self.name, "--file", fault_file, *ramp])
 
     def on_ramp_end(self, ex, target: str) -> None:
-        """service_crash: after degrading for the whole ramp, the service dies."""
+        """The sudden faults happen at the end of the ramp."""
         if self.name == "service_crash":
-            if ex.env != "cliens-local":
-                ex.agent_stop(target, self.name)  # removes the fault file first
             ex.stop_app(target)
+        elif self.name == "web_down":
+            ex.stop_web(target)
 
     def stop(self, ex, target: str) -> None:
-        if self.name == "disk_fill":
-            ex.helper_stop(target, self.name)
-        elif self.name == "service_crash":
+        if self.name == "service_crash":
             ex.start_app(target)
-            if ex.env != "cliens-local":
-                ex.agent_stop(target, self.name)
+        elif self.name == "web_down":
+            ex.start_web(target)
         else:
             ex.agent_stop(target, self.name)
 
 
 SCENARIOS = {
-    "disk_fill": Scenario(
-        "disk_fill",
-        'pmims:disk_utilisation:ratio{{host="{host}"}} >= 0.95',
-        3,
-        "files written to the data disk until it is 99 % full",
-    ),
     "memory_leak": Scenario(
         "memory_leak",
         'pmims:memory_utilisation:ratio{{host="{host}"}} >= 0.95'
         ' or pmims:oom_events:increase1m{{host="{host}"}} > 0',
         0,  # the kernel's OOM killer ends this failure by itself
-        "a process allocating memory until it is OOM-killed",
+        "a process in the API allocating memory until it is OOM-killed",
     ),
     "cpu_spike": Scenario(
         "cpu_spike",
         'pmims:cpu_utilisation:ratio{{host="{host}"}} >= 0.9',
-        6,  # > 5 min, so the reactive CpuSaturated alert (for: 5m) fires for comparison
-        "CPU load rising to 100 % of the host's CPU (stress-ng)",
+        6,  # > 5 min, so the reactive CpuSaturated alert (for: 5m) could fire for comparison
+        "CPU load in the API rising to 100 % of the host's 2 vCPUs",
     ),
     "service_crash": Scenario(
         "service_crash",
         'pmims:app_up{{host="{host}"}} == 0',
         3,
-        "rising error rate and latency, then the service process dies",
+        "the API process stops (sudden, like a crash)",
+        sudden=True,
+    ),
+    "web_down": Scenario(
+        "web_down",
+        'min by (host) (probe_success{{host="{host}"}}) == 0',
+        3,  # CliensSiteDown needs 1 min; the automatic restart_web then has time to act
+        "the public web server (Caddy) stops while the API keeps running",
+        sudden=True,
     ),
 }
 
@@ -337,6 +310,44 @@ class Episode:
         return dt.datetime.fromtimestamp(self.failure or 0, UTC).strftime("%H:%M:%S UTC")
 
 
+def max_runtime_s(ramp_s: float, hold_s: float) -> float:
+    """The longest run_episode can take: the wait for the failure (until its deadline), the
+    hold, the recovery wait, plus a minute for the docker commands."""
+    return ramp_s + max(300.0, 0.5 * ramp_s) + hold_s + RECOVERY_WAIT_S + 60.0
+
+
+def running_test(host: str, labels_dir: Path, now: float | None = None) -> str | None:
+    """Describe another failure test that is still running on `host`, or return None.
+
+    One test at a time: two at once mix their effects, alerts and labels (it happened on
+    2026-12-04: a Control Room test during an end-to-end test). Every way of starting a test
+    writes its events to a label file in `labels_dir`, so one look covers all of them.
+    A test runs from its `start` until its `finished` (or `recovered`) event. If its process
+    was killed, it counts only until the `latest_end` its start event announced, so a killed
+    test cannot block the copy for longer than it could have run.
+    """
+    now = time.time() if now is None else now
+    running: dict[str, dict] = {}
+    for path in sorted(labels_dir.glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]:
+            try:
+                ev = json.loads(line)
+                if ev["host"] != host:
+                    continue
+                if ev["event"] == "start" and "latest_end" in ev:
+                    running[ev["episode_id"]] = {**ev, "file": path.name}
+                elif ev["event"] in ("recovered", "finished"):
+                    running.pop(ev["episode_id"], None)
+            except (ValueError, KeyError, TypeError):
+                continue  # a broken or foreign line
+    for ev in sorted(running.values(), key=lambda e: e["ts"], reverse=True):
+        if float(ev["latest_end"]) > now:
+            since = dt.datetime.fromtimestamp(float(ev["ts"]), UTC).strftime("%H:%M UTC")
+            source = LABEL_SOURCES.get(ev["file"], ev["file"])
+            return f"{ev['scenario']} test from {source}, started {since}"
+    return None
+
+
 def run_episode(
     scenario: Scenario,
     target: str,
@@ -357,7 +368,11 @@ def run_episode(
     ep.episode_id = f"{ex.env}-{target}-{scenario.name}-{int(ep.start)}"
     query = scenario.failure_query(target)
     healthy_query = f'pmims:app_up{{host="{target}"}} == 1 unless ({query})'
-    labels.write("start", ep, ep.start, ramp_seconds=ramp_s, hold_seconds=hold_s)
+    # `latest_end`: until when other processes treat the copy as busy if this one gets killed.
+    latest_end = round(ep.start + max_runtime_s(ramp_s, hold_s), 3)
+    labels.write(
+        "start", ep, ep.start, ramp_seconds=ramp_s, hold_seconds=hold_s, latest_end=latest_end
+    )
     log(f"[{target}] {scenario.name}: start (ramp {ramp_s / 60:.1f} min, hold {hold_s / 60:.1f})")
 
     try:
@@ -379,6 +394,17 @@ def run_episode(
         if ep.failure is None:
             ep.notes.append("failure condition not reached")
             log(f"[{target}] {scenario.name}: failure condition NOT reached")
+        elif scenario.sudden:
+            # Hold the failure, but if something repairs it first (the automatic fix), end the
+            # test there: `recovered` then marks the real end of the outage (to within a poll),
+            # not the end of the hold time.
+            hold_until = clock() + hold_s
+            while not stop_event.is_set() and clock() < hold_until:
+                stop_event.wait(min(poll_s, hold_until - clock()))
+                if not prom.is_true(query):
+                    ep.notes.append("repaired before the hold time ended")
+                    log(f"[{target}] {scenario.name}: repaired by something else (auto-fix?)")
+                    break
         else:
             stop_event.wait(hold_s)
     finally:
@@ -388,7 +414,7 @@ def run_episode(
         log(f"[{target}] {scenario.name}: stopped")
 
     # Recovery: app up and the failure condition gone (max 10 min).
-    recovery_deadline = ep.stop + 600
+    recovery_deadline = ep.stop + RECOVERY_WAIT_S
     while not stop_event.is_set() and clock() < recovery_deadline:
         if prom.is_true(healthy_query):
             ep.recovered = clock()
@@ -396,161 +422,20 @@ def run_episode(
             log(f"[{target}] {scenario.name}: recovered after {ep.recovered - ep.stop:.0f} s")
             break
         stop_event.wait(poll_s)
+    # Also after Stop/Ctrl-C (no recovery wait then): the copy is free for the next test.
+    # Not written after an error: the copy then stays "busy" until `latest_end`.
+    labels.write("finished", ep, clock())
     return ep
 
 
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-class AwsSsmExecutor:
-    """Targets are EC2 instances: commands go through AWS SSM Run Command (no SSH).
-
-    The agent is downloaded from the deploy bundle in S3 and started as a transient systemd
-    unit (`systemd-run`), so it runs on the HOST (host-level CPU/memory/disk metrics) and is
-    independent of the SSM agent process. The scenarios are unchanged: the same primitives as
-    the local executor (helper_* = agent_* here: /data is a real filesystem, not RAM).
-    """
-
-    env = "aws"
-    data_dir = "/data"
-    agent_path = "/opt/pmims/agent.py"
-
-    def __init__(
-        self,
-        bucket: str,
-        instance_ids: dict[str, str],
-        runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-        poll_s: float = 2,
-    ) -> None:
-        self.bucket = bucket
-        self.instance_ids = instance_ids
-        self.runner = runner
-        self.poll_s = poll_s
-
-    def aws(self, *args: str) -> str:
-        done = self.runner(
-            ["aws", *args, "--output", "json"], check=True, capture_output=True, text=True
-        )
-        return done.stdout
-
-    def shell(self, target: str, command: str, wait: bool = True) -> str:
-        """Run one shell command on the target; return its output (raises if it failed)."""
-        instance = self.instance_ids[target]
-        params = json.dumps({"commands": [command]})
-        sent = json.loads(
-            self.aws(
-                "ssm",
-                "send-command",
-                "--document-name",
-                "AWS-RunShellScript",
-                "--instance-ids",
-                instance,
-                "--parameters",
-                params,
-                "--comment",
-                f"pmims chaos on {target}",
-            )  # fmt: skip
-        )
-        command_id = sent["Command"]["CommandId"]
-        if not wait:
-            return ""
-        for _ in range(int(120 / self.poll_s)):
-            time.sleep(self.poll_s)
-            try:
-                inv = json.loads(
-                    self.aws(
-                        "ssm",
-                        "get-command-invocation",
-                        "--command-id",
-                        command_id,
-                        "--instance-id",
-                        instance,
-                    )  # fmt: skip
-                )
-            except subprocess.CalledProcessError:
-                continue  # invocation not registered yet
-            if inv["Status"] in ("Success", "Failed", "Cancelled", "TimedOut"):
-                if inv["Status"] != "Success":
-                    raise RuntimeError(
-                        f"{target}: {inv['Status']}: {inv.get('StandardErrorContent')}"
-                    )
-                return inv.get("StandardOutputContent", "")
-        raise RuntimeError(f"{target}: command {command_id} did not finish")
-
-    def agent_start(self, target: str, args: list[str]) -> None:
-        import shlex
-
-        name = args[args.index("--name") + 1]
-        unit = f"pmims-chaos-{name}"
-        self.shell(
-            target,
-            f"aws s3 cp --quiet s3://{self.bucket}/deploy/current/chaos/agent.py {self.agent_path}"
-            f" && (systemctl stop {unit} 2>/dev/null; systemctl reset-failed {unit} 2>/dev/null;"
-            f" systemd-run --unit={unit} --collect python3 {self.agent_path} {shlex.join(args)})",
-        )
-
-    def agent_stop(self, target: str, name: str) -> None:
-        try:
-            self.shell(
-                target,
-                f"python3 {self.agent_path} stop --name {name}; "
-                f"systemctl stop pmims-chaos-{name} 2>/dev/null; true",
-            )
-        except RuntimeError as exc:
-            log(f"  agent stop on {target} failed: {exc}")
-
-    def helper_start(self, target: str, name: str, args: list[str]) -> None:
-        self.agent_start(target, args)
-
-    def helper_stop(self, target: str, name: str) -> None:
-        self.agent_stop(target, name)
-
-    def stop_app(self, target: str) -> None:
-        self.shell(target, "docker stop -t 10 pmims-app")
-
-    def start_app(self, target: str) -> None:
-        self.shell(target, "docker start pmims-app || true")
-
-
-def terraform_outputs(env_dir: Path = REPO / "infra" / "envs" / "dev") -> dict:
-    done = subprocess.run(
-        ["terraform", f"-chdir={env_dir}", "output", "-json"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return {k: v["value"] for k, v in json.loads(done.stdout).items()}
-
-
-def discover_targets(runner=subprocess.run) -> dict[str, str]:
-    """PmimsHost tag -> instance id of the running PMIMS targets (EC2 API, no Terraform)."""
-    done = runner(
-        ["aws", "ec2", "describe-instances", "--output", "json", "--filters",
-         "Name=tag:Project,Values=pmims", "Name=tag:Role,Values=target",
-         "Name=instance-state-name,Values=running"],
-        check=True, capture_output=True, text=True,
-    )  # fmt: skip
-    found = {}
-    for reservation in json.loads(done.stdout)["Reservations"]:
-        for inst in reservation["Instances"]:
-            tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
-            found[tags["PmimsHost"]] = inst["InstanceId"]
-    return found
-
-
-def make_executor(env: str):
-    """local: Docker. aws: SSM - from a laptop via the Terraform outputs, or ON the monitoring
-    server (no Terraform there) via PMIMS_BUCKET + EC2 tag discovery."""
-    if env == "local":
-        return LocalDockerExecutor()
-    if env == "cliens-local":
-        return CliensLocalExecutor()
-    import os
-
-    if os.getenv("PMIMS_BUCKET"):
-        return AwsSsmExecutor(os.environ["PMIMS_BUCKET"], discover_targets())
-    outputs = terraform_outputs()
-    return AwsSsmExecutor(outputs["artifacts_bucket"], outputs["target_instance_ids"])
+def make_executor(env: str = "cliens-local") -> CliensCopyExecutor:
+    """The only environment failure tests run in: the CLIENS copy on this PC."""
+    if env != "cliens-local":
+        raise ValueError(f"unknown environment {env!r}: tests only run on the CLIENS copy")
+    return CliensCopyExecutor()
 
 
 def install_signal_handlers(stop_event: threading.Event) -> None:
@@ -565,19 +450,31 @@ def install_signal_handlers(stop_event: threading.Event) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run one labelled chaos episode.")
     parser.add_argument("--scenario", required=True, choices=SCENARIO_NAMES)
-    parser.add_argument("--target", default="target-1")
-    parser.add_argument("--env", default="local", choices=["local", "aws", "cliens-local"])
+    parser.add_argument("--target", default=COPY_HOST, choices=[COPY_HOST])
+    parser.add_argument("--env", default="cliens-local", choices=["cliens-local"])
     parser.add_argument("--ramp-minutes", type=float, default=10)
     parser.add_argument("--hold-minutes", type=float, help="default depends on the scenario")
     parser.add_argument("--prometheus", default="http://localhost:9090")
     parser.add_argument("--grafana", default="http://localhost:3000")
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
     parser.add_argument("--env-file", type=Path, default=REPO / ".env")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help=f"only check that no other test is running on the target (exit {BUSY_EXIT} if one is)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    busy = running_test(args.target, args.labels.parent)
+    if busy:
+        print(busy, flush=True)  # first line of the output: the Control Room shows it
+        log(f"not started: another test is still running on {args.target}; one at a time")
+        return BUSY_EXIT
+    if args.check:
+        return 0
     scenario = SCENARIOS[args.scenario]
     hold = scenario.default_hold_minutes if args.hold_minutes is None else args.hold_minutes
     stop_event = threading.Event()

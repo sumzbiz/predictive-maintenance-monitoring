@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the PMIMS stack is healthy (used by `make local-status`, and later by smoke tests).
+"""Verify the PMIMS stack is healthy (used by `make status`).
 
 Checks, in order:
   1. Every Prometheus scrape target is UP.
@@ -40,6 +40,8 @@ EVENT_METRICS = {
     "ALERTS": "empty until an alert fires",
     "pmims_remediation_actions_total": "empty until an alert fires",
     "pmims_ml_drift": "empty until a model trained with the drift guard is loaded",
+    "cliens:upstream_failure_ratio": "empty until the site calls another service",
+    "cls_upstream_request_duration_seconds_bucket": "empty until the site calls another service",
 }
 
 
@@ -152,7 +154,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--prometheus", default="http://localhost:9090")
     parser.add_argument("--grafana", default="http://localhost:3000")
-    parser.add_argument("--hosts", default="target-1,target-2")
+    parser.add_argument("--hosts", default="cliens,cliens-local")
     parser.add_argument("--env-file", default=".env")
     parser.add_argument("--wait", type=int, default=120, help="seconds to wait for services")
     parser.add_argument(

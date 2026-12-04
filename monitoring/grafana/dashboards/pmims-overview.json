@@ -25,10 +25,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(pmims:app_up, host)",
+          "query": "label_values(pmims:app_up{host=~\"cliens.*\"}, host)",
           "refId": "host"
         },
-        "definition": "label_values(pmims:app_up, host)",
+        "definition": "label_values(pmims:app_up{host=~\"cliens.*\"}, host)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -627,7 +627,7 @@
     },
     {
       "type": "logs",
-      "title": "Application logs",
+      "title": "CLIENS API logs (the copy on this PC; the live site keeps its logs)",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -644,7 +644,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{role=\"app\", host=~\"$host\"}",
+          "expr": "{role=\"api\", host=~\"$host\"}",
           "refId": "A"
         }
       ],

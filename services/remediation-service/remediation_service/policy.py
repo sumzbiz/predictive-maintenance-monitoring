@@ -18,20 +18,21 @@ from collections import deque
 from dataclasses import dataclass
 
 ALLOWLIST: dict[str, str] = {
-    "clean_old_logs": "delete rotated/archived log files on the data disk (keeps the live log)",
-    "restart_container": "restart the application container (clears leaks / hung processes)",
-    "scale_out_app": "start one extra replica of the application (max. 1)",
-    "restart_web": "restart the public web server (CLIENS: Caddy) - the API and data untouched",
+    "clean_old_logs": "free disk space: unused images/build cache, oversized container logs",
+    "restart_container": "restart the CLIENS API container (clears leaks / hung processes)",
+    "restart_web": "restart the public web server (Caddy) - the API and the data untouched",
     "notify_only": "no automatic action; humans are notified",
 }
 
 # failure type -> action. Same mapping as the suggested_action annotations in the rules.
+# cpu_spike has no entry on purpose: the CLIENS API runs ONE worker by design (its caches
+# and the voice-key failover state live in process memory), so it cannot be scaled out and a
+# restart would not lower the load - people are notified instead.
 POLICY: dict[str, str] = {
     "disk_fill": "clean_old_logs",
     "memory_leak": "restart_container",
-    "cpu_spike": "scale_out_app",
     "service_crash": "restart_container",
-    # CLIENS: the public site stops answering while the API itself is still up.
+    # The public site stops answering while the API itself is still up.
     "web_down": "restart_web",
 }
 

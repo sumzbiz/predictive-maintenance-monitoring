@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""PMIMS chaos agent - runs ON a target host and injects one fault, gradually.
+"""PMIMS chaos agent - runs INSIDE the CLIENS copy's API container and injects one fault.
 
-It is copied onto the target and started by the orchestrator (chaos/run.py):
-locally with `docker exec` into the simulated host, on AWS with SSM Run Command.
-Standard library only and Python 3.9 compatible, so it runs on any host with python3.
+It is copied into the container and started by the orchestrator (chaos/run.py) with
+`docker cp` + `docker exec`. Standard library only, so it runs wherever python3 exists.
 
 Every fault RAMPS UP over --ramp-seconds instead of switching on at once. Real failures
-build up slowly (a leak, a filling disk, a growing load), and that build-up is exactly
+build up slowly (a leak, a growing load), and that build-up is exactly
 what the ML models learn to recognise before the hard failure point.
 
 Sub-commands (all limited by --max-seconds as a safety net if the orchestrator dies):
   cpu    CPU load rising from --start-util to --end-util of the host's CPU capacity (stress-ng)
   leak   a process that keeps allocating memory until --target-ratio of the memory limit
-  fill   files written to --dir until the filesystem is --target-ratio full
-  fault  writes the sample app's fault file: error rate and latency rising (service degrades)
   stop   stops a running sub-command (by --name) and lets it clean up after itself
 
 Usage:
@@ -100,11 +97,6 @@ def memory_used_bytes(
         key, _, rest = line.partition(":")
         info[key] = int(rest.split()[0]) * 1024
     return info["MemTotal"] - info["MemAvailable"]
-
-
-def fill_bytes_needed(total: int, used: int, target_ratio: float) -> int:
-    """Bytes to write so that the filesystem reaches target_ratio usage."""
-    return max(0, int(total * target_ratio) - used)
 
 
 # ---------------------------------------------------------------------------
@@ -257,49 +249,6 @@ def run_leak(args: argparse.Namespace) -> None:
             fault.sleep(1)
 
 
-def run_fill(args: argparse.Namespace) -> None:
-    target_dir = Path(args.dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    usage = shutil.disk_usage(target_dir)
-    to_write = fill_bytes_needed(usage.total, usage.used, args.target_ratio)
-    rate = to_write / max(args.ramp_seconds, 1)
-    log(f"fill: {target_dir} {usage.total // MB} MB, writing {to_write // MB} MB")
-    chunk = b"pmims chaos disk fill - simulated runaway log file\n" * (MB // 52)
-    written, index = 0, 0
-    with Fault(args.name, cleanup_paths=[str(target_dir)]) as fault:
-        start = time.monotonic()
-        while not fault.stopping and time.monotonic() - start < args.max_seconds:
-            want = min(to_write, int(rate * (time.monotonic() - start)))
-            try:
-                while written + len(chunk) <= want and not fault.stopping:
-                    # Files look like rotated logs, which is what really fills disks.
-                    with open(target_dir / f"app-{index // 8:04d}.log", "ab") as fh:
-                        fh.write(chunk)
-                    written += len(chunk)
-                    index += 1
-            except OSError as exc:  # disk full: that is the failure we wanted
-                log(f"fill: write failed ({exc.strerror}); holding")
-                written = to_write
-            fault.sleep(1)
-
-
-def run_fault(args: argparse.Namespace) -> None:
-    fault_file = Path(args.file)
-    fault_file.parent.mkdir(parents=True, exist_ok=True)
-    with Fault(args.name, cleanup_paths=[str(fault_file)]) as fault:
-        start = time.monotonic()
-        while not fault.stopping and time.monotonic() - start < args.max_seconds:
-            elapsed = time.monotonic() - start
-            payload = {
-                "error_rate": round(ramp(0.0, args.error_rate, elapsed, args.ramp_seconds), 4),
-                "extra_latency_ms": round(ramp(0.0, args.latency_ms, elapsed, args.ramp_seconds)),
-            }
-            tmp = fault_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload))
-            tmp.replace(fault_file)  # atomic: the app never reads a half-written file
-            fault.sleep(5)
-
-
 def run_stop(args: argparse.Namespace) -> int:
     state_file = STATE_DIR / f"{args.name}.json"
     try:
@@ -352,17 +301,6 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(leak)
     leak.add_argument("--target-ratio", type=float, default=1.05)
 
-    fill = sub.add_parser("fill", help="disk fill")
-    add_common(fill)
-    fill.add_argument("--dir", required=True)
-    fill.add_argument("--target-ratio", type=float, default=0.99)
-
-    fault = sub.add_parser("fault", help="degrade the sample app via its fault file")
-    add_common(fault)
-    fault.add_argument("--file", required=True)
-    fault.add_argument("--error-rate", type=float, default=0.3)
-    fault.add_argument("--latency-ms", type=float, default=400)
-
     stop = sub.add_parser("stop", help="stop a running fault")
     stop.add_argument("--name", required=True)
     stop.add_argument("--timeout", type=float, default=20)
@@ -371,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    handlers = {"cpu": run_cpu, "leak": run_leak, "fill": run_fill, "fault": run_fault}
+    handlers = {"cpu": run_cpu, "leak": run_leak}
     if args.command == "stop":
         return run_stop(args)
     handlers[args.command](args)

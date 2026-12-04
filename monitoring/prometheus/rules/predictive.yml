@@ -1,0 +1,126 @@
+# PREDICTIVE alert rules: they fire BEFORE the failure, from the ML service's outputs.
+#
+#   FailurePredicted              classifier: P(failure within 30 min) >= 0.5
+#   ResourceExhaustionPredicted   forecast: disk/memory reaches 95 % within 1 hour
+#   AnomalyDetected               IsolationForest: the host behaves unlike its normal self
+#
+# Every rule needs its condition for 2+ minutes (= 4 evaluations at 30 s), which filters out
+# one-off spikes and is the main defence against false alarms. The same "for: 2m" was used
+# when the models were evaluated (ml_service/evaluation.py), so the measured lead times and
+# false-alarm rates apply to these exact rules.
+#
+# Labels used downstream: host, failure_type (Alertmanager inhibition + remediation policy),
+# kind=predictive, severity. Annotations carry reason / confidence / predicted time / action
+# into the Slack/Telegram message.
+
+groups:
+  - name: pmims-predictive
+    rules:
+      - alert: FailurePredicted
+        # The most likely failure type of each host, while the total failure probability is
+        # at least 50 %. `topk by (host)` keeps that type's series, so failure_type is a label.
+        expr: |
+          topk by (host) (1, pmims_failure_probability{failure_type!="any"})
+            and on (host)
+          pmims_failure_probability{failure_type="any"} >= 0.5
+        for: 2m
+        labels:
+          severity: warning
+          kind: predictive
+        annotations:
+          summary: "{{ $labels.host }}: {{ $labels.failure_type }} predicted within 30 minutes"
+          confidence: >-
+            {{ with printf "pmims_failure_probability{host='%s',failure_type='any'}" $labels.host | query }}{{ . | first | value | humanizePercentage }}{{ end }}
+          reason: >-
+            The failure classifier recognises the build-up pattern of {{ $labels.failure_type }}
+            in the last 15 minutes of metrics (most likely type: {{ $value | humanizePercentage }}).
+          predicted_time: "within 30 minutes"
+          suggested_action: >-
+            {{ if eq $labels.failure_type "disk_fill" }}clean_old_logs{{ else if eq $labels.failure_type "cpu_spike" }}notify_only - the CLIENS API runs one worker by design, so it cannot be scaled out{{ else }}restart_container{{ end }}
+
+      - alert: ResourceExhaustionPredicted
+        # Value in SECONDS (so the templates can use humanizeDuration). failure_type is derived
+        # from the resource so the alert inhibits / remediates like the classifier's alerts.
+        expr: |
+          label_replace(
+            label_replace(pmims_time_to_exhaustion_hours * 3600 < 3600,
+              "failure_type", "disk_fill", "resource", "disk"),
+            "failure_type", "memory_leak", "resource", "memory")
+        for: 2m
+        labels:
+          severity: warning
+          kind: predictive
+        annotations:
+          summary: "{{ $labels.host }}: {{ $labels.resource }} will reach 95 % in {{ $value | humanizeDuration }}"
+          confidence: "trend forecast (Holt)"
+          reason: >-
+            The {{ $labels.resource }} usage trend of the last 30 minutes reaches the critical
+            level (95 %) in {{ $value | humanizeDuration }}.
+          predicted_time: "in {{ $value | humanizeDuration }}"
+          suggested_action: >-
+            {{ if eq $labels.resource "disk" }}clean_old_logs{{ else }}restart_container{{ end }}
+
+      - alert: AnomalyDetected
+        expr: pmims_anomaly_score > 0.8
+        for: 5m
+        labels:
+          severity: info
+          kind: predictive
+          failure_type: unknown
+        annotations:
+          summary: "{{ $labels.host }} behaves unusually (anomaly score {{ $value | printf \"%.2f\" }})"
+          confidence: "{{ $value | printf \"%.2f\" }}"
+          reason: "Its metrics are unlike anything seen during normal operation (Isolation Forest)"
+          predicted_time: "unknown"
+          suggested_action: notify_only
+
+  - name: pmims-meta
+    rules:
+      - alert: PredictionsStale
+        # Without fresh predictions the predictive alerts are silent - make that visible.
+        expr: time() - pmims_ml_last_cycle_timestamp_seconds > 180
+        for: 2m
+        labels:
+          severity: warning
+          kind: meta
+        annotations:
+          summary: "The ML service has not produced predictions for 3+ minutes"
+          reason: "Predictive alerting is blind while this fires"
+          suggested_action: "Check the ml-service container logs and Prometheus reachability"
+
+      - alert: ModelNotTrainedForHost
+        # The models never saw this host's own data (e.g. a newly added website, docs/CLIENS.md).
+        # Its failure classifier and anomaly score are not trusted until the models are
+        # retrained with its data: info only (no message), and Alertmanager uses it to inhibit
+        # FailurePredicted / AnomalyDetected for that host. The trend forecast
+        # (ResourceExhaustionPredicted) needs no training data and is not affected.
+        expr: pmims_ml_host_trained == 0
+        for: 1m   # two evaluations, and still before FailurePredicted's 2 m, so it is inhibited in time
+        labels:
+          severity: info
+          kind: meta
+        annotations:
+          summary: "{{ $labels.host }}: the models were not trained on this host yet"
+          reason: "No host-specific training data; the classifier and anomaly score are inhibited for this host"
+          confidence: "n/a"
+          suggested_action: "notify_only - collect normal data for this host, then retrain"
+
+      - alert: ModelDriftDetected
+        # The host's normal behaviour is unlike the model's training data (ml_service/drift.py):
+        # its predictions are not trustworthy there. 30 min, longer than any fault ramp, so a
+        # real incident is not mistaken for drift. Alertmanager suppresses FailurePredicted for
+        # the host while this fires (the trend forecast does not depend on training data).
+        expr: topk by (host) (1, pmims_ml_drift) > 4
+        for: 30m
+        labels:
+          severity: warning
+          kind: meta
+        annotations:
+          summary: "{{ $labels.host }}: live data differs from the model's training data"
+          reason: >-
+            The 35-min median of {{ $labels.signal }} is {{ $value | printf "%.1f" }} typical
+            deviations away from what the model was trained on - this host's normal behaviour
+            was never in the training data.
+          suggested_action: >-
+            Retrain on data from this host (make retrain; it runs weekly anyway).
+            FailurePredicted is suppressed for this host until then.

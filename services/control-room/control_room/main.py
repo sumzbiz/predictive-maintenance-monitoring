@@ -1,11 +1,13 @@
-"""PMIMS Control Room - FastAPI app: one visual page that explains the live system.
+"""PMIMS Control Room - FastAPI app: one visual page that explains how PMIMS watches CLIENS.
 
 Every POLL_SECONDS it reads what the system already produces (nothing new is measured here):
-  * Prometheus   - server metrics, AI outputs (risk, forecast, anomaly, drift), alert states
-  * ml-service   - model version, most likely failure type per server
-  * remediation  - auto-fix decisions and the DRY-RUN / LIVE mode
+  * Prometheus   - metrics of the live site and its test copy, AI outputs (risk, forecast,
+                   anomaly, drift), alert states
+  * ml-service   - model version, most likely failure type per host
+  * remediation  - auto-fix decisions and the DRY-RUN / LIVE mode per host
 and turns it into a snapshot (`/api/state`) plus a plain-English event feed (story.py).
-The page (static/) polls the snapshot. The only write action is the demo buttons (demo.py).
+The page (static/) polls the snapshot. The only write action is the test buttons (demo.py),
+which can only target the test copy.
 """
 
 from __future__ import annotations
@@ -26,14 +28,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from control_room import incident, model_card, story
-from control_room.demo import SCENARIOS, TARGETS, DemoError, DemoRunner
+from control_room.demo import SCENARIOS, SUDDEN, TARGETS, DemoError, DemoRunner
 
 PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://prometheus:9090")
 ML_URL = os.getenv("ML_URL", "http://ml-service:8000")
 REMEDIATION_URL = os.getenv("REMEDIATION_URL", "http://remediation-service:8000")
 GRAFANA_URL = os.getenv("GRAFANA_URL", "http://grafana:3000")
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "3"))
-HOSTS = [h for h in os.getenv("HOSTS", "target-1,target-2").split(",") if h]
+HOSTS = [h for h in os.getenv("HOSTS", "cliens,cliens-local").split(",") if h]
 WORKDIR = Path(os.getenv("WORKDIR", "/work"))
 HERE = Path(__file__).parent
 
@@ -258,6 +260,8 @@ class Collector:
         except OSError as exc:
             logger.warning("label files not readable: %s", exc)
             return []
+        # Only the hosts on this page (older records of the removed lab stay in the files).
+        episodes = [e for e in episodes if e["host"] in HOSTS]
         out = []
         for ep in sorted(episodes, key=lambda e: e["start"], reverse=True)[:HISTORY_INCIDENTS]:
             cached = self._incident_cache.get(ep["episode_id"])
@@ -284,7 +288,9 @@ class Collector:
         self._demo_announced_end = True
 
     def demo_started(self, scenario: str, target: str) -> None:
-        entry = story.demo_entry("start", scenario, target, self.demo.ramp_minutes)
+        entry = story.demo_entry(
+            "start", scenario, target, self.demo.ramp_for(scenario), sudden=scenario in SUDDEN
+        )
         self.log.add(entry, target)
         self._demo_announced_end = False
 
@@ -407,6 +413,7 @@ def demo_options() -> dict:
     return {
         "enabled": DEMO.enabled,
         "ramp_minutes": DEMO.ramp_minutes,
+        "sudden": sorted(SUDDEN),
         "scenarios": SCENARIOS,
         "targets": {t: story.host_name(t) for t in TARGETS},
     }

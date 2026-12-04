@@ -16,6 +16,8 @@ OUT_DIR = Path(__file__).parent / "dashboards"
 PROM = {"type": "prometheus", "uid": "prometheus"}
 LOKI = {"type": "loki", "uid": "loki"}
 HOST_FILTER = 'host=~"$host"'
+# The watched hosts: the live CLIENS site and its production copy on this PC.
+HOST_QUERY = 'label_values(pmims:app_up{host=~"cliens.*"}, host)'
 
 
 def target(expr: str, legend: str = "{{host}}", ref: str = "A") -> dict:
@@ -79,8 +81,8 @@ def host_variable() -> dict:
         "label": "Host",
         "type": "query",
         "datasource": PROM,
-        "query": {"query": "label_values(pmims:app_up, host)", "refId": "host"},
-        "definition": "label_values(pmims:app_up, host)",
+        "query": {"query": HOST_QUERY, "refId": "host"},
+        "definition": HOST_QUERY,
         "refresh": 2,
         "multi": True,
         "includeAll": True,
@@ -194,11 +196,11 @@ def overview() -> dict:
         ),
         {
             "type": "logs",
-            "title": "Application logs",
+            "title": "CLIENS API logs (the copy on this PC; the live site keeps its logs)",
             "datasource": LOKI,
             "gridPos": {"x": 0, "y": 20, "w": 24, "h": 9},
             "targets": [
-                {"datasource": LOKI, "expr": f'{{role="app", {HOST_FILTER}}}', "refId": "A"}
+                {"datasource": LOKI, "expr": f'{{role="api", {HOST_FILTER}}}', "refId": "A"}
             ],
             "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending"},
         },
@@ -343,10 +345,7 @@ def predictions() -> dict:
 
 
 def cliens() -> dict:
-    """The real CLIENS website (docs/CLIENS.md): availability, routes, upstreams, AI state.
-
-    Only data while the CLIENS overlay runs (make cliens-up); empty otherwise.
-    """
+    """The real CLIENS website (docs/CLIENS.md): availability, routes, upstreams, AI state."""
     h = 'host=~"$host"'
     learning = [
         {"type": "value", "options": {"0": {"text": "Learning", "color": "orange"}}},
@@ -409,11 +408,7 @@ def cliens() -> dict:
                    [target(f"probe_duration_seconds{{{h}}}", "{{instance}}")],
                    "s", {"x": 12, "y": 28, "w": 12, "h": 8}),
     ]  # fmt: skip
-    board = dashboard("cliens-website", "CLIENS website (real site)", panels, ["pmims", "cliens"])
-    variable = board["templating"]["list"][0]
-    query = 'label_values(pmims:app_up{host=~"cliens.*"}, host)'
-    variable["query"]["query"] = variable["definition"] = query
-    return board
+    return dashboard("cliens-website", "CLIENS website", panels, ["pmims", "cliens"])
 
 
 def main() -> None:

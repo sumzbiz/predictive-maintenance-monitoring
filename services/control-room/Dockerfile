@@ -1,7 +1,7 @@
-# PMIMS Control Room: a plain-English, visual page of the live system + demo buttons.
-# LOCAL LAB ONLY. Built on the Docker CLI image like the chaos runner (chaos/Dockerfile),
-# because the "Try it" buttons start the same chaos tool (chaos/run.py), which drives the
-# simulated servers (containers) through Docker.
+# PMIMS Control Room: a plain-English, visual page of the live system + test buttons.
+# Built on the Docker CLI image like the chaos runner (chaos/Dockerfile), because the test
+# buttons start the same chaos tool (chaos/run.py), which drives the CLIENS copy's
+# containers through Docker (never the live site).
 FROM docker:29-cli
 
 # Pull Alpine security fixes newer than the base image. SECURITY_REFRESH changes every day in
@@ -32,6 +32,6 @@ ENV PATH=/venv/bin:$PATH \
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
-# Root is required for the Docker socket (see docker-compose.local.yml). The page itself is
-# read-only; the only write is starting/stopping the fixed demo scenarios.
+# Root is required for the Docker socket (see docker-compose.yml). The page itself is
+# read-only; the only write is starting/stopping the fixed test scenarios on the CLIENS copy.
 CMD ["uvicorn", "control_room.main:app", "--host", "0.0.0.0", "--port", "8000"]

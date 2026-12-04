@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the Alertmanager configuration from .env (used by `make local-up` and the deploy).
+"""Render the Alertmanager configuration from .env (used by `make up`).
 
 Why a generated file: Alertmanager cannot read environment variables, and the Slack webhook /
 Telegram bot token are secrets that must never be committed. This script writes

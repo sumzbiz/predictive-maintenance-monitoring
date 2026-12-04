@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Train a PMIMS model that also knows CLIENS, and report PMIMS and CLIENS separately.
+"""Train the PMIMS model for CLIENS, and report each group of hosts separately.
 
 Same pipeline as services/ml-service/train.py (features, labels, timeline cross-validation,
-evaluation, final fit), with two extra data sources (docs/CLIENS.md):
+evaluation, final fit), on two data sources:
 
   * data/cliens/raw/*.csv + data/labels/cliens_events.jsonl - the failure tests on the CLIENS
-    local production copy (host cliens-local) and, in the same time range, the live site's
-    normal behaviour (host cliens, no failures - never tested there)
-  * PMIMS's own dataset (data/raw + data/labels/chaos_events.jsonl), unchanged
+    production copy (host cliens-local) and the live site's normal behaviour (host cliens, no
+    failures - never tested there); `make retrain` adds the last week every Sunday
+  * the former lab's dataset (data/raw + data/labels/chaos_events.jsonl; hosts target-1/2,
+    removed 2026-12-05, code at git tag lab-final): history data with many more failure
+    examples than CLIENS has yet, kept in training (owner decision: keep model v4's recipe)
 
-The metrics are reported for all data and for each group of hosts, so it is visible whether
-adding CLIENS made the model worse on PMIMS's own servers. Promotion (--promote) goes
-through train.py's unchanged rule: only if the overall F1 beats the production model.
+The metrics are reported for all data and for each group of hosts. Promotion (--promote):
+  * ordinary retraining (the production model already knows every host): train.py's rule -
+    the overall F1 must beat the production model's
+  * a model that ADDS hosts production never saw: the per-group, like-for-like rule
+    (train.should_promote_with_new_hosts, owner decision 2026-12-02; model v4)
 
   .venv/bin/python scripts/cliens_train.py                 # evaluate, save a candidate
   .venv/bin/python scripts/cliens_train.py --promote       # + MLflow, promote only if better
@@ -37,7 +41,7 @@ from ml_service.labels import CLASSES, load_episodes  # noqa: E402
 from ml_service.models import ModelBundle  # noqa: E402
 
 GROUPS = {
-    "pmims": ("target-1", "target-2"),
+    "lab": ("target-1", "target-2"),  # the former simulated lab (history data)
     "cliens": ("cliens", "cliens-local"),
     "live": ("cliens",),  # the real site: normal data only, so only false alarms can happen
     "copy": ("cliens-local",),  # the local copy with the failure tests
@@ -133,10 +137,12 @@ def main(argv: list[str] | None = None) -> int:
         cells = [overall.get(key)] + [by_group[g].get(key) for g in GROUPS]
         print(f"{key:40} " + " ".join("        -" if v is None else f"{v:9.3f}" for v in cells))
 
-    if args.compare and args.compare.exists():
-        # The production model never saw CLIENS, so on these rows it is as out-of-sample as the
-        # candidate's cross-validated predictions: a fair, like-for-like comparison.
-        production = ModelBundle.load(args.compare)
+    production = ModelBundle.load(args.compare) if args.compare and args.compare.exists() else None
+    known = set(production.anomaly_models) - {"_global"} if production else set()
+    new_hosts = [h for h in hosts if h not in known] if production else []
+    if production is not None and new_hosts:
+        # The production model never saw these hosts, so on their rows it is as out-of-sample
+        # as the candidate's cross-validated predictions: a fair, like-for-like comparison.
         rows = frame[frame["host"].isin(GROUPS["cliens"])]
         predicted = production.failure_probabilities(rows)
         for cls in CLASSES[1:]:
@@ -171,6 +177,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"reports: {report_dir}")
 
+    if args.promote and not new_hosts:
+        # Ordinary retraining: the production model was trained on every host here, so only
+        # its own (cross-validated) metrics are a fair yardstick - train.should_promote.
+        import mlflow
+
+        mlflow.set_tracking_uri(args.mlflow_uri)
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = bundle.save(Path(tmp) / "bundle.joblib")
+            verdict = train.log_and_promote(bundle_path, report_dir, cfg, overall)
+        print(verdict)
+        if "PROMOTED" in verdict:
+            bundle.save(REPO / "models" / "production.joblib")
+        return 0
+
     if args.promote:
         if "production_on_copy" not in by_group:
             print("no production model scored on the CLIENS hosts (--compare): not promoting")
@@ -188,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def rule(new: dict, current: dict | None) -> tuple[bool, str]:
             return train.should_promote_with_new_hosts(
-                new, current, by_group["pmims"], candidate_new, production_new
+                new, current, by_group["lab"], candidate_new, production_new
             )
 
         mlflow.set_tracking_uri(args.mlflow_uri)
