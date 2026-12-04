@@ -50,10 +50,10 @@ def test_dashboards_are_up_to_date_with_generator(tmp_path):
 
 
 def test_target_scrape_jobs_have_host_label():
-    cfg = yaml.safe_load((MON / "prometheus" / "prometheus.local.yml").read_text())
+    cfg = yaml.safe_load((MON / "prometheus" / "prometheus.yml").read_text())
     for job in cfg["scrape_configs"]:
-        if job["job_name"] in {"sample-app", "node"}:
-            for sc in job["static_configs"]:
+        if job["job_name"].startswith("cliens"):  # the watched hosts (the rest is the platform)
+            for sc in job.get("static_configs", []):
                 assert "host" in sc.get("labels", {}), job["job_name"]
 
 

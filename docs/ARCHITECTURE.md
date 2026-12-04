@@ -2,148 +2,178 @@
 
 ## 1. The idea in one paragraph
 
-Failures rarely appear out of nowhere: a disk fills over minutes, a leak grows, load climbs,
-errors and latency rise before a crash. PMIMS collects the metrics of every host, turns them
-into **normalised per-host series**, and an ML service learns what those series look like in
-the minutes **before** each failure type. Its predictions are exported as ordinary Prometheus
-metrics, so the alerting, dashboards and remediation work exactly like classic monitoring –
-but they fire **before** the failure instead of after it.
+Failures rarely appear out of nowhere: a leak grows, load climbs, a disk fills, latency rises
+before a crash. PMIMS collects the metrics of the **CLIENS website** and turns them into
+**normalised per-host series**. An ML service learns what those series look like in the minutes
+**before** each failure type. Its predictions are exported as ordinary Prometheus metrics, so
+the alerting, dashboards and automatic fixes work exactly like classic monitoring, but they fire
+**before** the failure instead of after it.
 
-## 2. Components
+## 2. The two hosts
+
+| Host | What it is | Reached through | Failure tests |
+| --- | --- | --- | --- |
+| `cliens` | the live CLIENS site (FastAPI + PostGIS + React behind Caddy) on an EC2 t3.small in ap-south-1 | **one SSM port-forwarding session** to a metrics gateway that listens on 127.0.0.1 of the instance: no port opened | **never** |
+| `cliens-local` | an always-on **production copy** of the same site on this PC (compose project `cliens-prod-local`), its API capped like the t3.small (2 vCPUs, 1.7 GB) | its gateway on 127.0.0.1:9180 of this PC | every test runs here |
+
+The copy is why PMIMS can be tested honestly: the same code, images and limits as the real
+site, broken on purpose without risking a real visitor. The live site gives the model its
+"normal" data and is where its false alarms are measured.
+
+## 3. Components
 
 ```mermaid
 flowchart LR
-    subgraph T["Target host (x2)"]
-        APP["sample-app :8000<br/>/metrics, JSON logs, /data"]
-        NE["node-exporter :9100"]
-        CA["cAdvisor :8080"]
-        PT["Promtail"]
+  subgraph AWS["AWS EC2 t3.small - the live site (cliens)"]
+    caddy[Caddy :80] --> api[FastAPI API]
+    api --> db[(PostGIS)]
+    gw[metrics gateway<br/>127.0.0.1:9180 only] --- ne[node-exporter] & ca[cAdvisor] & api
+  end
+  subgraph PC["This PC (Docker Desktop)"]
+    subgraph COPY["CLIENS copy (cliens-local)"]
+      caddy2[Caddy :80] --> api2[API, capped like a t3.small] --> db2[(PostGIS)]
+      gw2[metrics gateway :9180] --- api2
     end
-    subgraph M["Monitoring server"]
-        P["Prometheus<br/>recording + alert rules"]
-        AM["Alertmanager"]
-        G["Grafana (dashboards as code)"]
-        L["Loki"]
-        MLF["MLflow (runs, model registry)"]
-        ML["ml-service (FastAPI)<br/>features · IsolationForest ·<br/>Holt forecast · RandomForest · drift guard"]
-        R["remediation-service<br/>policy · allowlist · DRY_RUN · audit"]
-        LG["loadgen"]
-    end
-    SL["Slack"]
-    P -- scrape 15 s --> APP & NE & CA
-    PT -- logs --> L
-    ML -- "query_range pmims:*" --> P
-    P -- "scrape pmims_* predictions" --> ML
-    ML -- "load production model" --> MLF
-    P -- "predictive + reactive alerts" --> AM
-    AM -- notify --> SL
-    AM -- webhook --> R
-    R -- "Docker API (local) / SSM Run Command (AWS)" --> T
-    G --> P & L
-    LG -- HTTP traffic --> APP
+    tun[cliens-tunnel<br/>SSM port forwarding] --> prom[Prometheus<br/>recording + alert rules]
+    bb[blackbox prober] --> prom
+    gw2 --> prom
+    prom --> ml[ml-service<br/>anomaly · forecast · classifier · drift]
+    ml --> prom
+    ml --> mlf[MLflow registry]
+    prom --> am[Alertmanager] --> chat[Slack / Telegram]
+    am --> rem[remediation-service<br/>allowlist · per-host dry-run · audit]
+    prom --> cr[Control Room + Grafana]
+    pt[Promtail] --> loki[Loki]
+  end
+  gw <-. "SSM session (IAM, outbound from the instance)" .-> tun
+  bb -. "HTTP like a visitor" .-> caddy & caddy2
+  rem -. "SSM Run Command, fixed commands" .-> AWS
+  rem -. "Docker API, fixed containers" .-> COPY
 ```
 
 | Component | Role | Key files |
 |---|---|---|
-| sample-app | the "real" service: request metrics, JSON logs, a data disk, fault-file hook | `services/sample-app/` |
-| node-exporter / cAdvisor | host and container metrics | `docker-compose.local.yml`, `deploy/target-up.sh` |
+| CLIENS (both hosts) | API `/metrics` (requests by route, latency, upstream calls, model loaded), node-exporter, cAdvisor, one metrics gateway | `Cliens-main/deploy/` |
+| cliens-tunnel | AWS CLI + SSM plugin + socat: finds the instance by its tag on every reconnect | `services/cliens-tunnel/` |
+| blackbox prober | checks the home page and `/api/health/ready` of both hosts from outside | `monitoring/blackbox/` |
 | Prometheus | scraping, **recording rules** (normalisation), **alert rules** | `monitoring/prometheus/` |
-| ml-service | pulls 35 min of history every 30 s, builds features, runs 3 models, exports gauges | `services/ml-service/ml_service/` |
-| Alertmanager | grouping, inhibition, Slack, remediation webhook | `scripts/render_alertmanager.py`, `monitoring/alertmanager/templates/` |
-| remediation-service | decides and (optionally) executes one of 4 allowlisted actions | `services/remediation-service/` |
-| control-room (local) | one plain-English page: server instruments, event feed, demo buttons, measured results; reads Prometheus / ml-service / remediation, writes nothing except fixed demo runs | `services/control-room/` |
-| Loki + Promtail | logs (app logs, remediation audit) next to the metrics in Grafana | `monitoring/loki/`, `monitoring/promtail/` |
-| MLflow | experiment runs, metrics, model registry with a `production` alias | `services/ml-service/train.py` |
-| chaos toolkit | gradual faults + labels (ground truth) | `chaos/` |
+| ml-service | pulls 35 min of history every 30 s, builds features, runs 3 models + the drift guard, exports gauges; a host without fresh data (newest row > 2 min old) gets no predictions and its gauges are withdrawn | `services/ml-service/ml_service/` |
+| Alertmanager | grouping, inhibition, Slack/Telegram, remediation webhook | `scripts/render_alertmanager.py`, `monitoring/alertmanager/templates/` |
+| remediation-service | decides and (if the host is approved) executes one of 4 allowlisted actions | `services/remediation-service/` |
+| Control Room | one plain-English page: a status board per host, the mission log, the latest incident, failure tests on the copy, measured results | `services/control-room/` |
+| Loki + Promtail | logs (the copy's containers, the PMIMS services, the remediation audit) next to the metrics | `monitoring/loki/`, `monitoring/promtail/` |
+| MLflow | training runs, metrics, model registry with a `production` alias | `services/ml-service/train.py`, `scripts/cliens_train.py` |
+| chaos toolkit | the failure tests (labelled, so they become training data) | `chaos/` |
 
-## 3. One pipeline, two environments: normalised metrics
+## 4. Same series for both hosts: normalisation
 
-The ML code must not care whether a "host" is a container on a laptop or an EC2 instance.
-Prometheus **recording rules** produce the same series in both environments:
+The ML code must not care whether a host is an EC2 instance or a copy in Docker. Prometheus
+**recording rules** produce the same series for both:
 
-| Series | Local (simulated host = container) | AWS (real EC2 host) |
+| Series | `cliens` (live, node-exporter) | `cliens-local` (copy, cAdvisor) |
 |---|---|---|
-| `pmims:cpu_utilisation:ratio` | cAdvisor CPU ÷ container CPU quota | node-exporter: 1 − idle |
-| `pmims:memory_utilisation:ratio` | working set ÷ container memory limit | 1 − MemAvailable ÷ MemTotal |
-| `pmims:disk_utilisation:ratio` | the host's 256 MB `/data` volume | the host's 1 GB `/data` filesystem |
-| `pmims:oom_events:increase1m` | cAdvisor OOM events | `node_vmstat_oom_kill` |
-| `pmims:app_up`, `…http_requests:rate1m`, `…http_error_ratio:rate1m`, `…http_latency_p95:seconds` | the app's `/metrics` (shared rule file) | same |
+| `pmims:cpu_utilisation:ratio` | 1 − idle | CPU of all the copy's containers ÷ 2 vCPUs |
+| `pmims:memory_utilisation:ratio` | 1 − MemAvailable ÷ MemTotal | working set ÷ (other containers + the API's 1.7 GB cap): 1.0 = the API is OOM-killed |
+| `pmims:disk_utilisation:ratio` | root filesystem | Docker Desktop's data disk |
+| `pmims:oom_events:increase1m` | `node_vmstat_oom_kill` | cAdvisor OOM events or the VM kernel's counter |
+| `pmims:app_up`, `…http_requests:rate1m`, `…http_error_ratio:rate1m`, `…http_latency_p95:seconds` | the API's own `/metrics` (`recording-api.yml`, shared) | same |
 
-Same *names* does not mean same *distributions*: a 1 GB EC2 host idles at ~55 % memory, a
-256 MB container at ~15 %. The model trained locally therefore gave a 0.75 risk on healthy EC2
-hosts, so each environment gets **its own trained model** (`deploy/aws-datagen.sh`) – the
-pipeline is shared, the model is not.
+Same *names* does not mean same *distributions*: a model trained on other servers gave the
+live site a 69 % "disk full" risk on its first day. Its disk is normally 44 % full, and the
+model had only seen near-empty disks. The ML service therefore marks hosts without their own
+training data (`pmims_ml_host_trained`), and Alertmanager holds back their AI alerts until they
+are trained (docs/CLIENS.md, results section 2). Both CLIENS hosts are in model v4's training data.
 
-## 4. Prediction → alert → remediation
+## 5. Prediction → alert → automatic fix
 
 1. **Features** (per host, every 15 s row): value, 5/15-min rolling mean + std, 5/15-min slope
    of the smoothed signal, drop from the 15-min peak (marks a recovery), OOM kills,
-   availability, missing-data flag (time-of-day computed, not used yet).
-2. **Models** – `pmims_failure_probability{host, failure_type}` (RandomForest, horizon 30 min),
-   `pmims_anomaly_score{host}` (IsolationForest per host, trained on normal data only),
+   availability, missing-data flag.
+2. **Models**: `pmims_failure_probability{host, failure_type}` (RandomForest, horizon 30 min),
+   `pmims_anomaly_score{host}` (IsolationForest per host, normal data only),
    `pmims_time_to_exhaustion_hours{host, resource}` (Holt linear trend, critical level 95 %),
-   and the **drift guard** `pmims_ml_drift{host, signal}`: live 35-min median vs the model's
-   normal training data, in robust standard deviations (`ml_service/drift.py`).
-3. **Alert rules** (`monitoring/prometheus/rules/common/predictive.yml`, unit-tested with
-   promtool): `FailurePredicted` (P ≥ 0.5, most likely type as label), `ResourceExhaustionPredicted`
-   (< 1 h to 95 %), `AnomalyDetected` (info), `PredictionsStale` (meta). All need their
-   condition for **2 minutes = 4 evaluations** (protection against one-off spikes).
-   `ModelDriftDetected` (meta): drift > 4 for **30 minutes** (longer than a fault ramp).
-4. **Alertmanager** sends every alert to the remediation webhook and warnings/criticals to Slack
-   (message: host, reason, confidence, predicted time, suggested action). A reactive alert
-   for the same host + failure type **inhibits** the predictive one; `ModelDriftDetected`
-   inhibits `FailurePredicted` on that host (the classifier is not trusted where its training
-   data does not fit; the trend forecast stays active).
-5. **Remediation** maps `failure_type` → action with a fixed table, checks host allowlist,
-   cooldown and rate limit, then logs (DRY_RUN) or executes, and audits every decision.
+   and the **drift guard** `pmims_ml_drift{host, signal}`: the live 35-min median vs the model's
+   normal training data, in robust standard deviations.
+3. **Alert rules** (unit-tested with promtool, `monitoring/prometheus/tests/`):
+   * predictive (`rules/predictive.yml`): `FailurePredicted` (P ≥ 0.5, most likely type as a
+     label), `ResourceExhaustionPredicted` (< 1 h to 95 %), `AnomalyDetected` (info), plus
+     `PredictionsStale`, `ModelDriftDetected` and `ModelNotTrainedForHost` (meta). The
+     predictive alerts need their condition for **2 minutes = 4 evaluations**.
+   * classic (`rules/classic.yml`): `CpuSaturated`, `MemoryExhausted`, `DiskFull`, `AppDown`,
+     `TargetDown`. They are the baseline the AI is compared with, and the safety net for
+     sudden failures.
+   * CLIENS site (`rules/cliens-alerts.yml`): `CliensSiteDown` (the outside check fails while
+     the API answers: the web server is down), `CliensSiteUnreachable` (both down), and
+     notify-only alerts for failing upstream services, the scoring model not loaded and a
+     surge of rate-limited requests.
+4. **Alertmanager** sends every alert to the remediation webhook and warnings/criticals to
+   Slack/Telegram (host, reason, confidence, predicted time, suggested action). A reactive alert
+   for the same host + failure type **inhibits** the predictive one; drift and "not trained"
+   inhibit the classifier's alerts on that host.
+5. **Remediation** maps `failure_type` → action with a fixed table, checks the host list,
+   cooldown and hourly limit, then logs (dry-run) or executes, and audits every decision:
 
-## 5. Deployment views
+| Failure type | Action | Live site (SSM Run Command) | Copy (Docker API) |
+| --- | --- | --- | --- |
+| memory_leak, service_crash | `restart_container` | `docker compose restart api` | restart `cliens-prod-local-api-1` |
+| web_down (`CliensSiteDown`) | `restart_web` | `docker compose restart web` | restart `cliens-prod-local-web-1` |
+| disk_fill | `clean_old_logs` | unused images/build cache > 1 day, container logs > 100 MB emptied | not offered (Docker Desktop's disk is shared with everything else) |
+| cpu_spike, anything else | `notify_only` | - (the API runs one worker by design: nothing to scale out) | - |
 
-| | Local | AWS (ap-south-1) |
-|---|---|---|
-| Hosts | 2 app containers + 2 node-exporters + 1 cAdvisor | 2 × t3.micro (app, node-exporter, cAdvisor, Promtail) |
-| Monitoring | same Docker Compose project | 1 × t3.small + 2 GB swap, `docker-compose.yml`, memory limits |
-| Target discovery | static | Prometheus EC2 service discovery (tags `Project=pmims`, `Role=target`) |
-| Remediation transport | Docker Engine API (socket) | SSM Run Command (`AWS-RunShellScript`, tag-restricted IAM) |
-| Chaos transport | `docker exec` / helper container | SSM Run Command → transient systemd unit on the host |
-| Images | built locally | ECR, immutable git-SHA tags, scan on push |
-| Secrets | `.env` (gitignored) | SSM Parameter Store SecureStrings |
-| Provisioning | `make local-up` | Terraform (`infra/`) + `make deploy` (S3 bundle + SSM) |
+Dry-run per host: `FORCE_DRY_RUN_HOSTS` (always wins) > `LIVE_HOSTS` > the global `DRY_RUN`
+(default `true`). In `.env`: `CLIENS_LIVE_HOSTS=cliens,cliens-local` (the site since its owner's
+approval on 2026-12-02, the copy since 2026-12-05).
 
-## 6. Security design
+## 6. Failure tests (only on the copy)
 
-* No SSH anywhere (no key pairs, no port 22); administration through SSM.
-* Security groups: Grafana 3000 only from the operator's /32; exporters and the app only from
-  the monitoring server's security group; Loki 3100 only from the targets.
-* IAM least privilege: targets = SSM core + ECR read + read the deploy bundle; monitoring =
-  S3 bucket objects, EC2 describe, `ssm:SendCommand` only with `AWS-RunShellScript` **and** only
-  on instances tagged `Project=pmims` + `Role=target`, read `/pmims/*` parameters.
-  The human deployer is an IAM user with a policy that limits IAM changes to `pmims-*` names
-  (`infra/iam/deployer-scope-policy.json`) – never root keys.
-* IMDSv2 only, encrypted EBS, private + encrypted + versioned S3, immutable ECR tags.
-* Remediation: fixed commands, never built from alert text; unknown hosts refused; DRY_RUN
-  default; cooldown and rate limit; append-only audit log.
-* Secrets: gitleaks on every commit and push; `*_file` secrets in Alertmanager; nothing printed.
-* Checkov on Terraform (186 passed, 17 skips each with a written reason), hadolint on
-  Dockerfiles, promtool/amtool on the monitoring configuration.
-* Supply chain: Trivy blocks images with fixable CRITICAL/HIGH CVEs (it caught linux-pam
-  CVE-2025-6020 in the base image on the first GitHub run); the Trivy action is pinned to a
-  commit SHA, not a tag.
+`chaos/run.py` (also behind the Control Room's test console) can only reach the copy's
+containers: every container name is a constant and the target must be `cliens-local`.
 
-## 7. CI/CD
+| Test | How | Can it be predicted? |
+| --- | --- | --- |
+| `memory_leak` | a process inside the API allocates memory until the kernel OOM-kills it | yes: builds up over 10-15 min |
+| `cpu_spike` | CPU load inside the API rising to 100 % of the 2 vCPUs | yes |
+| `service_crash` | the API container stops | no: sudden. Tests detection + automatic restart |
+| `web_down` | the web server (Caddy) stops, the API keeps running | no: sudden. Tests `CliensSiteDown` → `restart_web` |
 
-```mermaid
-flowchart LR
-  push[push / PR] --> ci[ci.yml: lint · gitleaks · pytest · promtool · build+Trivy · Checkov]
-  ci -- green on main + AWS_DEPLOY=true --> cd[cd.yml]
-  cd -- OIDC token --> role[IAM role pmims-github-actions<br/>only this repo, main / env dev]
-  role --> ecr[ECR: images tagged by git SHA]
-  role --> ssm[SSM Run Command: deploy on the hosts]
-  ssm --> smoke[smoke test]
-  cron[Mondays 02:30 UTC] --> rt[retrain.yml: train on the server → promote only if better]
-```
+Every test writes start / failure / stop / recovered / finished events to `data/labels/` (the
+ground truth for training). Sudden tests are kept out of the classifier's training. **One test
+at a time:** the start event records the latest time the test can still be running, so every
+tool can see a running test in the shared label files; `chaos/run.py` refuses to start a second
+one (the Control Room asks it first with `--check`; data generation waits).
 
-GitHub never holds AWS keys: the workflow exchanges its OIDC token for short-lived credentials
-of a role whose trust policy accepts only this repository's `main` branch / `dev` environment
-(`infra/modules/github_oidc`). The role exists only while the environment is up; `make cd-enable`
-and `make cd-disable` flip the repository variable `AWS_DEPLOY` that gates CD and retraining.
+## 7. Learning
+
+`scripts/cliens_train.py`: features + labels from all CLIENS data (and the former lab's history
+data), timeline cross-validation (every host scored by a model that never saw that part),
+metrics per host group, final fit, MLflow run. **Promotion only if better**: the overall F1 must
+beat production's. A model that adds hosts production never saw is compared like-for-like
+per host group (model v4). `make retrain` runs it on the last week's data; a weekly Windows
+task calls it (`scripts/retrain_task.ps1`). The ML service reloads the `production` alias from
+MLflow every 5 minutes.
+
+## 8. Security design
+
+* No SSH and no new port: the live site is reached through SSM (port forwarding for metrics,
+  Run Command for fixes), authenticated by IAM; its security group is unchanged and Caddy
+  forwards only `/api/*` publicly, so `/metrics` is not reachable from the internet.
+* AWS access only through the limited `pmims` profile (IAM user, never root keys). The
+  containers get **12-hour STS session credentials** (`scripts/cliens_credentials.sh`, file mode
+  600 outside the repo, never printed); after they expire nothing can be changed on AWS.
+* The fix executors can only reach CLIENS's own instance (tag `Project=building-quality-score`)
+  and the copy's fixed container names; commands are constants, never built from alert text.
+* Remediation: unknown hosts refused, dry-run by default, cooldown and hourly limit restored
+  from the append-only audit log after a restart.
+* Secrets: `.env` and `~/.config/pmims/` only; gitleaks on every commit and push; `*_file`
+  secrets in Alertmanager.
+* CI: hadolint, Trivy (blocks images with fixable CRITICAL/HIGH CVEs, action pinned to a SHA),
+  promtool/amtool, terraform validate + Checkov.
+
+## 9. Deploying
+
+The live site is deployed with **CLIENS's own Terraform and deploy script**
+(`Cliens-main/infra/aws`, `Cliens-main/deploy/deploy.sh`: build, upload to S3, install via SSM).
+`make plan / apply / deploy / destroy` drive them; apply and destroy ask for a typed
+confirmation. PMIMS's own AWS environment (two simulated targets + a monitoring server, CD via
+GitHub OIDC) was removed on 2026-12-05 (git tag `lab-final`); only its remote-state bucket is
+left (`infra/bootstrap`, `make destroy-bootstrap`).

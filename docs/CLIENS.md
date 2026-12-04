@@ -3,7 +3,8 @@
 PMIMS was built and evaluated on simulated targets and two throw-away EC2 instances. This
 document describes how the same system watches a **real, deployed website**: CLIENS (the
 Building Quality Score app - FastAPI + PostGIS + React behind Caddy), running on its own
-EC2 instance in ap-south-1. The CLIENS side of the work is in `Cliens-main/` on its branch
+EC2 instance in ap-south-1. **Since 2026-12-05 CLIENS is all PMIMS watches**: the simulated
+lab was removed (decisions below; its code is at the git tag `lab-final`). The CLIENS side of the work is in `Cliens-main/` on its branch
 `feat/predictive-monitoring` (`docs/PREDICTIVE_MONITORING.md` there).
 
 ## Decisions (owner, 2026-12-02)
@@ -19,7 +20,19 @@ EC2 instance in ap-south-1. The CLIENS side of the work is in `Cliens-main/` on 
 | Git | Local branches only (`feat/cliens-integration` here, `feat/predictive-monitoring` in CLIENS) |
 | Promotion of the CLIENS-aware model | Per host group, like for like (2026-12-02, after the strict rule would have kept the site "learning") |
 | Live automatic fixes on the real site | **Approved 2026-12-02** after the end-to-end tests on the copy: `CLIENS_LIVE_HOSTS=cliens` (PMIMS's own hosts stay in dry-run) |
-| Monitoring outages (PC asleep) | Documented only; restore with `make local-up && make cliens-up` |
+| Monitoring outages (PC asleep) | Documented only; restore with `make up` |
+
+## Decisions (owner, 2026-12-05): PMIMS becomes CLIENS-only
+
+| Question | Decision |
+| --- | --- |
+| The two demos (simulated lab locally + on AWS) | **Deleted from the code**: sample app, load generator, target containers, their tests, PMIMS's own Terraform environment, its AWS compose/rules and the CD + AWS-retrain workflows |
+| The CLIENS test copy | **Always on**: it starts with the system (`make up`), capped like the t3.small; the Control Room shows two boards, "CLIENS website (live)" and "CLIENS test copy" |
+| The model | **Keep v4** (no retraining forced by the change) |
+| `make deploy` / `make destroy` | Drive **CLIENS's own** Terraform and deploy script; apply and destroy still ask first. The old state bucket and the 2 SSM parameters left in AWS are not touched |
+| The lab's results | **Kept as history** in RESULTS.md sections 1-6, marked "former lab", local git tag `lab-final`; the Control Room's Results tab shows CLIENS results |
+| Retraining | A **weekly Windows task** runs `make retrain` (only when the PC is awake); same promotion rule; every run logged in MLflow |
+| Live fixes on the copy | Enabled in `.env` (`CLIENS_LIVE_HOSTS=cliens,cliens-local`) so the test console shows real repairs; the copy is this PC's own test system |
 
 ## Architecture
 
@@ -52,13 +65,13 @@ flowchart LR
   Caddy forwards only `/api/*`, so `/metrics` returns the web page from the internet.
 * **One tunnel.** The gateway (a tiny Caddy) serves `/node`, `/containers` and `/api`, so one
   SSM session carries all three scrapes.
-* **Short-lived credentials.** `make cliens-up` turns the `pmims` profile into 12-hour STS session
+* **Short-lived credentials.** `make up` turns the `pmims` profile into 12-hour STS session
   credentials in `~/.config/pmims/cliens-aws.env` (mode 600, outside the repo, never printed).
   The containers never hold a permanent key.
-* **Same pipeline, new host.** CLIENS recording rules (`monitoring/cliens/rules/`) produce the
-  same normalised `pmims:*` series as PMIMS's own hosts, for two new hosts:
-  `cliens` (the live instance) and `cliens-local` (the local copy used for failure tests). The ML
-  service, alert rules, Alertmanager routing and Grafana work for them unchanged.
+* **Same pipeline for both hosts.** Recording rules (`monitoring/prometheus/rules/recording-*.yml`)
+  produce the same normalised `pmims:*` series for `cliens` (the live instance) and
+  `cliens-local` (the local copy used for failure tests). The ML service, alert rules,
+  Alertmanager routing and Grafana use only those.
 
 ## What changed in CLIENS (`Cliens-main`, branch `feat/predictive-monitoring`)
 
@@ -68,17 +81,17 @@ flowchart LR
 | node-exporter, cAdvisor, metrics gateway in `deploy/docker-compose.prod.yml` | Memory-limited (64/192/64 MB), no published port except the gateway on 127.0.0.1 |
 | `iam_name_prefix` Terraform variable (default `bqs-` = unchanged) | Lets the `pmims` deployer (IAM rights limited to `pmims-*`) create the instance role |
 
-## What changed in PMIMS (branch `feat/cliens-integration`)
+## Where it lives in PMIMS (branch `feat/cliens-only`, 2026-12-05)
 
 | File | Purpose |
 | --- | --- |
-| `docker-compose.cliens.yml` | Overlay: tunnel, blackbox prober, extra Prometheus mounts, remediation settings |
+| `docker-compose.yml` | The whole stack: tunnel, blackbox prober, Prometheus, Alertmanager, Loki/Promtail, Grafana, MLflow, ML service, remediation, Control Room |
 | `services/cliens-tunnel/` | AWS CLI v1 + SSM plugin (pinned) + socat; finds the instance by its tag on every reconnect |
-| `monitoring/cliens/` | Scrape jobs (AWS, local copy), recording rules, CLIENS alerts, blackbox config |
-| `monitoring/prometheus/prometheus.local.yml` | Two optional globs (`rules/extra`, `scrape.d`) - empty without the overlay |
-| `services/remediation-service` | Per-host executors (`HOST_EXECUTORS`), CLIENS SSM + local-copy executors, `restart_web`, per-host forced dry-run (`FORCE_DRY_RUN_HOSTS`) |
-| `chaos/run.py --env cliens-local` | Failure tests against the local copy's API only, capped like a t3.small first |
-| `scripts/cliens_credentials.sh`, `scripts/cliens_status.py`, Makefile `cliens-*` | Operation |
+| `monitoring/prometheus/prometheus.yml` | Scrape jobs of both hosts (the live site's outside-check URL comes from `targets/live-probe.json`, written by `make up` from CLIENS's Terraform output) |
+| `monitoring/prometheus/rules/` | `recording-live.yml`, `recording-copy.yml`, `recording-api.yml`, `cliens-alerts.yml`, `predictive.yml`, `classic.yml` |
+| `services/remediation-service` | Per-host executors (`HOST_EXECUTORS`: SSM for the site, Docker for the copy), `restart_web`, per-host dry-run (`FORCE_DRY_RUN_HOSTS`, `LIVE_HOSTS`) |
+| `chaos/run.py` | Failure tests against the copy only (memory leak, CPU overload, API crash, website down), capped like a t3.small first |
+| `scripts/cliens_credentials.sh`, `cliens_status.py`, `cliens_train.py`, `retrain.sh`, `retrain_task.ps1` | Operation and learning |
 
 ## Safety model for automatic fixes on a real site
 
@@ -92,13 +105,14 @@ flowchart LR
 3. **Only CLIENS's instance.** The executor finds it by the tag `Project=building-quality-score`.
 4. **Cooldown + hourly limit**, restored from the audit log after a restart.
 5. **Per-host live switch.** By default `FORCE_DRY_RUN_HOSTS=cliens` keeps the live site in dry-run
-   even if PMIMS's own `DRY_RUN=false` is set for a demo. After the owner's approval `.env` sets
-   `CLIENS_FORCE_DRY_RUN_HOSTS=` (empty) and `CLIENS_LIVE_HOSTS=cliens`: the site gets real fixes
-   while PMIMS's own hosts keep following `DRY_RUN`. A forced dry-run always wins. The Control Room
+   even if the global `DRY_RUN=false` is set for a demo. After the owner's approval `.env` sets
+   `CLIENS_FORCE_DRY_RUN_HOSTS=` (empty) and `CLIENS_LIVE_HOSTS=cliens` (since 2026-12-05
+   `cliens,cliens-local`): those hosts get real fixes, any other follows `DRY_RUN` (true).
+   A forced dry-run always wins. The Control Room
    shows "Auto-fix: LIVE for CLIENS website". Verified 2026-12-02: per-host decisions (site live,
    all others dry-run) and the SSM path from the remediation service (read-only command: Success).
 6. **Credentials expire.** The fixes use the same 12-hour session credentials as the tunnel; after
-   they expire a fix is logged as failed (nothing happens) until `make cliens-up` renews them.
+   they expire a fix is logged as failed (nothing happens) until `make up` (or `make creds`) renews them.
 
 ## Results (measured on 2026-12-01/02; every number from an actual run)
 
@@ -204,10 +218,11 @@ the project failed with "not a directory" (Prometheus's config, the prober's con
 config, the Docker socket of remediation and the Control Room) and stayed down. **For about 4 h
 45 min nothing watched the live site** and no alert could fire; the 12-hour session credentials
 had also expired at 08:02. Nothing happened to the site itself.
-* Restored with `make local-up && make cliens-up` (new credentials, services recreated); all
+* Restored with `make local-up && make cliens-up` (today: `make up`; new credentials, services recreated); all
   five CLIENS scrape jobs up again within a minute.
-* `make cliens-status` now says when Prometheus is not running and how to restore it (it crashed
-  with a traceback before).
+* `make cliens-status` (today: `make status`) now says when Prometheus is not running and how to
+  restore it (it crashed with a traceback before). Since 2026-12-05 every config file is mounted
+  as a directory, which survives this restart; the Docker socket is still a file mount.
 * The real lesson: a monitoring system has to be monitored. A laptop is fine for the project, a
   production site needs the monitoring on an always-on server (PMIMS's AWS mode) plus a
   "dead man's switch" - an external service that alarms when PMIMS stops reporting.
@@ -215,17 +230,13 @@ had also expired at 08:02. Nothing happened to the site itself.
 ## How to run it
 
 ```bash
-make local-up              # the PMIMS stack (if not running)
-make cliens-up             # credentials, targets, tunnel, prober, rules (live site: dry-run)
-make cliens-status         # scrape health, normalised signals, predictions for cliens*
-# failure tests - local copy only:
-(cd Cliens-main && npm run prod:up)
-make cliens-local-on
-.venv/bin/python chaos/run.py --env cliens-local --target cliens-local --scenario memory_leak \
-    --labels data/labels/cliens_events.jsonl
-make cliens-local-off
-make cliens-down           # back to plain PMIMS (CLIENS keeps running)
+make up                    # 12 h credentials, the copy (started + capped), the whole stack
+make status                # scrape health, normalised signals, predictions, Grafana panels
+# failure tests - the copy only (also from the Control Room's test console):
+make chaos SCENARIO=memory_leak RAMP=15        # cpu_spike, service_crash, web_down
+make e2e SCENARIO=web_down RAMP=1              # with a timeline report in data/e2e/
+make retrain                                   # last week's data, promote only if better
 ```
 
 Cost: CLIENS on AWS (one t3.small, 20 GB gp3, Elastic IP) is about $18-22/month while it runs;
-`terraform -chdir=Cliens-main/infra/aws destroy` removes it. The monitoring on this PC is free.
+`make destroy` removes it (asks first). The monitoring on this PC is free.

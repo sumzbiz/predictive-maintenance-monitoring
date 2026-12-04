@@ -1,0 +1,65 @@
+# "Classic" reactive alert rules: they fire when a problem HAS ALREADY HAPPENED.
+# They are a safety net, and they are the baseline that the predictive rules (Phase 4) are
+# compared against: lead time = (classic alert time) - (predictive alert time).
+
+groups:
+  - name: pmims-classic
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          kind: reactive
+        annotations:
+          summary: "{{ $labels.job }} on {{ $labels.instance }} is down"
+          reason: "Prometheus could not scrape the target for 1 minute"
+          suggested_action: "Check the container/host; restart the service if needed"
+
+      - alert: AppDown
+        expr: pmims:app_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          kind: reactive
+          failure_type: service_crash
+        annotations:
+          summary: "The CLIENS API on {{ $labels.host }} is down"
+          reason: "The API stopped answering /metrics while its host still reports"
+          suggested_action: "restart_container"
+
+      - alert: DiskFull
+        expr: pmims:disk_utilisation:ratio > 0.95
+        for: 1m
+        labels:
+          severity: critical
+          kind: reactive
+          failure_type: disk_fill
+        annotations:
+          summary: "Disk on {{ $labels.host }} is {{ $value | humanizePercentage }} full"
+          reason: "Disk usage above 95 %"
+          suggested_action: "clean_old_logs"
+
+      - alert: MemoryExhausted
+        expr: pmims:memory_utilisation:ratio > 0.95
+        for: 1m
+        labels:
+          severity: critical
+          kind: reactive
+          failure_type: memory_leak
+        annotations:
+          summary: "Memory on {{ $labels.host }} is {{ $value | humanizePercentage }} used"
+          reason: "Memory usage above 95 %"
+          suggested_action: "restart_container"
+
+      - alert: CpuSaturated
+        expr: pmims:cpu_utilisation:ratio > 0.9
+        for: 5m
+        labels:
+          severity: warning
+          kind: reactive
+          failure_type: cpu_spike
+        annotations:
+          summary: "CPU on {{ $labels.host }} is {{ $value | humanizePercentage }} for 5 min"
+          reason: "CPU usage above 90 % for 5 minutes"
+          suggested_action: "notify_only - the CLIENS API runs one worker by design, so it cannot be scaled out"

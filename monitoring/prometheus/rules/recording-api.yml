@@ -1,0 +1,65 @@
+# Recording rules - the CLIENS API (application series), the same for both hosts.
+#
+# With recording-live.yml and recording-copy.yml (host series) they produce the normalised
+# per-host series (pmims:*) that the ML service, the dashboards, the alert rules and the
+# remediation read - one set of names for every host. Two hosts:
+#   cliens        the live EC2 instance; node-exporter sees the whole t3.small
+#   cliens-local  the local production copy used for failure tests; its containers are
+#                 measured against a t3.small-sized budget (2 vCPU, 2 GiB), so a ratio means
+#                 the same thing on both hosts
+#
+# app_up only exists while the metrics gateway itself answers (node scrape up): a broken SSM
+# tunnel must never be mistaken for a crashed API.
+
+groups:
+  - name: cliens-app-normalisation
+    interval: 15s
+    rules:
+      # ---------------- both hosts: the API's own metrics ----------------
+      - record: pmims:app_up
+        expr: |
+          max by (host) (up{job=~"cliens-api|cliens-local-api"})
+          and on (host)
+          (max by (host) (up{job=~"cliens-node|cliens-local-node"}) == 1)
+
+      - record: pmims:http_requests:rate1m
+        expr: sum by (host) (rate(cls_http_requests_total{job=~"cliens-api|cliens-local-api"}[1m]))
+
+      - record: pmims:http_error_ratio:rate1m
+        # 5xx share of requests; "or" returns 0 instead of no-data when there are no errors.
+        expr: |
+          (
+            sum by (host) (rate(cls_http_requests_total{job=~"cliens-api|cliens-local-api", status_class="5xx"}[1m]))
+            or
+            0 * sum by (host) (rate(cls_http_requests_total{job=~"cliens-api|cliens-local-api"}[1m]))
+          )
+          /
+          sum by (host) (rate(cls_http_requests_total{job=~"cliens-api|cliens-local-api"}[1m]))
+
+      - record: pmims:http_latency_p95:seconds
+        expr: |
+          histogram_quantile(0.95,
+            sum by (host, le) (rate(cls_http_request_duration_seconds_bucket{job=~"cliens-api|cliens-local-api"}[1m])))
+
+      # ---------------- CLIENS-specific series (dashboard + alerts) ----------------
+      # Share of failed calls (4xx/5xx/timeout/connection error) per upstream service.
+      - record: cliens:upstream_failure_ratio:rate10m
+        expr: |
+          (
+            sum by (host, upstream) (rate(cls_upstream_requests_total{job=~"cliens-api|cliens-local-api", outcome=~"4xx|5xx|timeout|error"}[10m]))
+            or
+            0 * sum by (host, upstream) (rate(cls_upstream_requests_total{job=~"cliens-api|cliens-local-api"}[10m]))
+          )
+          /
+          sum by (host, upstream) (rate(cls_upstream_requests_total{job=~"cliens-api|cliens-local-api"}[10m]))
+
+      - record: cliens:upstream_calls:increase10m
+        expr: sum by (host, upstream) (increase(cls_upstream_requests_total{job=~"cliens-api|cliens-local-api"}[10m]))
+
+      # Memory of each CLIENS container in bytes (api, db, web, ...), for the dashboard.
+      - record: cliens:container_memory:bytes
+        expr: |
+          sum by (host, service) (
+            label_replace(
+              container_memory_working_set_bytes{job=~"cliens-containers|cliens-local-containers"},
+              "service", "$1", "container_label_com_docker_compose_service", "(.+)"))

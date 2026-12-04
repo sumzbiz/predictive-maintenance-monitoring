@@ -1,4 +1,4 @@
-# SSM tunnel to the CLIENS metrics gateway (docker-compose.cliens.yml).
+# SSM tunnel to the live CLIENS site's metrics gateway (docker-compose.yml: cliens-tunnel).
 #
 # Keeps one AWS Systems Manager port-forwarding session open from this container to
 # 127.0.0.1:9180 on the CLIENS EC2 instance, and re-exposes it on the compose network so

@@ -1,11 +1,5 @@
 """Shared pytest setup.
 
-The services live in folders with dashes (services/sample-app), so their packages are put on
-sys.path via `pythonpath` in pyproject.toml. Here we only make sure the sample app writes its
-log file into a temporary directory instead of /data.
+The services live in folders with dashes (services/ml-service), so their packages are put on
+sys.path via `pythonpath` in pyproject.toml; nothing else is needed here.
 """
-
-import os
-import tempfile
-
-os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="pmims-test-"))

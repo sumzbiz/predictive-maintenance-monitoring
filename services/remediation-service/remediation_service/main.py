@@ -4,8 +4,8 @@ Alertmanager sends every alert here (webhook). For each alert the service:
   1. decides on an action with the fixed policy (remediation_service.policy): allowlist,
      failure-type mapping, known hosts, cooldown, rate limit;
   2. in DRY_RUN mode (the DEFAULT) only logs what it WOULD do - the exact operation;
-     with DRY_RUN=false it executes the action through the executor (Docker locally,
-     AWS SSM Run Command in the cloud);
+     only hosts their owner approved (LIVE_HOSTS) get the action executed, through the
+     host's executor (the live CLIENS site: AWS SSM Run Command; its copy on this PC: Docker);
   3. writes an audit record for every decision, including skips: JSON lines to stdout
      (-> Promtail -> Loki -> Grafana), to AUDIT_FILE, and to GET /actions.
 """
@@ -29,16 +29,22 @@ from remediation_service.policy import ALLOWLIST, Guard, decide
 
 # DRY_RUN is True unless explicitly set to "false": the safe default.
 DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
-# Per-host executors (CLIENS overlay: HOST_EXECUTORS=cliens=cliens-ssm); others use EXECUTOR.
-EXECUTOR = make_routed_executor(os.getenv("EXECUTOR", "none"), os.getenv("HOST_EXECUTORS", ""))
-KNOWN_HOSTS = {h.strip() for h in os.getenv("KNOWN_HOSTS", "target-1,target-2").split(",") if h}
-# Hosts that stay in DRY_RUN whatever DRY_RUN says (the CLIENS overlay puts the real website
-# here until its owner approves live actions), so a PMIMS demo with DRY_RUN=false can never
-# switch on automatic changes to a production site by accident.
+# Each host has its own executor (the live site via SSM, the copy via Docker); a host
+# without a route gets EXECUTOR (default none: nothing can be executed there).
+EXECUTOR = make_routed_executor(
+    os.getenv("EXECUTOR", "none"),
+    os.getenv("HOST_EXECUTORS", "cliens=cliens-ssm,cliens-local=cliens-local-docker"),
+)
+KNOWN_HOSTS = {
+    h.strip() for h in os.getenv("KNOWN_HOSTS", "cliens,cliens-local").split(",") if h.strip()
+}
+# Hosts that stay in DRY_RUN whatever else is set (docker-compose.yml puts the live site here
+# unless .env says otherwise), so no setting can switch on automatic changes to the
+# production site by accident.
 FORCE_DRY_RUN_HOSTS = {
     h.strip() for h in os.getenv("FORCE_DRY_RUN_HOSTS", "").split(",") if h.strip()
 }
-# Hosts their owner approved for live fixes, executed even while DRY_RUN is on for the rest
+# Hosts their owner approved for live fixes, executed even while DRY_RUN is on
 # (the CLIENS website, 2026-12-02). FORCE_DRY_RUN_HOSTS still wins over this list.
 LIVE_HOSTS = {h.strip() for h in os.getenv("LIVE_HOSTS", "").split(",") if h.strip()}
 

@@ -1,0 +1,53 @@
+# The CLIENS production copy on this PC: host series from its containers, sized like the t3.small.
+#
+# `make up` (and the chaos runner before every failure test) caps the copy's API container like
+# the real instance (2 vCPUs, 1.7 GB: chaos/run.py CliensCopyExecutor), so the ratios below mean
+# what they mean on the real host: 1.0 = the CPUs are saturated / the memory is exhausted.
+
+groups:
+  - name: cliens-local-host-normalisation
+    interval: 15s
+    rules:
+      # 2 = vCPUs of a t3.small (and of the capped API container). A 2-minute window: cAdvisor
+      # samples each container every 15-30 s (randomised), and a 1-minute rate over so few,
+      # irregular samples dipped from 1.0 to 0.6 under a constant 2-core load.
+      - record: pmims:cpu_utilisation:ratio
+        expr: |
+          sum by (host) (rate(container_cpu_usage_seconds_total{job="cliens-local-containers"}[2m])) / 2
+
+      # Memory used by the whole stack / memory the stack may use (the other containers'
+      # usage + the API's cap). 1.0 = the API reaches its cap = it is OOM-killed, exactly like
+      # "memory exhausted" on the real host. Without a cap (no test prepared yet) the fallback
+      # is the t3.small's 2 GiB (2147483648 bytes).
+      - record: pmims:memory_utilisation:ratio
+        expr: |
+          (
+            sum by (host) (container_memory_working_set_bytes{job="cliens-local-containers"})
+            /
+            (
+              sum by (host) (container_memory_working_set_bytes{job="cliens-local-containers", container_label_com_docker_compose_service!="api"})
+              + on (host)
+              max by (host) (container_spec_memory_limit_bytes{job="cliens-local-containers", container_label_com_docker_compose_service="api"} > 0)
+            )
+          )
+          or
+          sum by (host) (container_memory_working_set_bytes{job="cliens-local-containers"}) / 2147483648
+
+      # OOM kills. cAdvisor on Docker Desktop never reports container OOM events (always 0 in
+      # 15 days of PMIMS's local data), so the VM kernel's own counter is used as well; the
+      # larger of the two counts.
+      - record: pmims:oom_events:increase1m
+        expr: |
+          max by (host) (
+            label_replace(sum by (host) (increase(container_oom_events_total{job="cliens-local-containers"}[1m])), "source", "cadvisor", "", "")
+            or
+            label_replace(sum by (host) (increase(node_vmstat_oom_kill{job="cliens-local-node"}[1m])), "source", "kernel", "", "")
+          )
+
+      - record: pmims:disk_utilisation:ratio
+        expr: |
+          1 - (
+            max by (host) (node_filesystem_avail_bytes{job="cliens-local-node"})
+            /
+            max by (host) (node_filesystem_size_bytes{job="cliens-local-node"})
+          )

@@ -1,168 +1,279 @@
 # =====================================================================
-# PMIMS - AWS monitoring server stack (deployed by `make deploy` -> deploy/monitoring-up.sh).
-# Variables come from /opt/pmims/current/.env, written by the deploy (never committed):
-#   ECR_REGISTRY, IMAGE_TAG, GRAFANA_ADMIN_USER/PASSWORD, LOADGEN_TARGETS, DRY_RUN, AWS_REGION
+# PMIMS - the monitoring system for the CLIENS website, on this PC.
+#   make up      (credentials + the CLIENS test copy + `docker compose ... up -d --build`)
 #
-# Differences from docker-compose.local.yml:
-#   * no simulated targets / cAdvisor here: the targets are separate EC2 instances
-#   * images are pulled from ECR by immutable git-SHA tag
-#   * memory limits so everything fits the 2 GB t3.small (+2 GB swap)
-#   * remediation uses AWS SSM Run Command (no Docker socket, no SSH)
-#   * ports: Grafana 3000 and Loki 3100 are published (the security group restricts them to
-#     the operator IP / the targets); everything else only on 127.0.0.1
+# It watches two CLIENS hosts (docs/ARCHITECTURE.md):
+#   cliens        the live site on AWS EC2, through one SSM tunnel (cliens-tunnel) - no port
+#                 is opened on the instance, and the site is NEVER used for failure tests
+#   cliens-local  the always-on production copy on this PC (Cliens-main, `npm run prod:up`,
+#                 its own compose project "cliens-prod-local"): failure tests run only there
+# All ports are bound to 127.0.0.1 only. Config files are mounted as DIRECTORIES: after a
+# Docker Desktop restart, single-file bind mounts from WSL failed ("not a directory", 2026-12-02).
+# The project name stays "pmims-local": the volumes (Prometheus history, Grafana, the MLflow
+# model registry) keep their names.
 # =====================================================================
-name: pmims
+name: pmims-local
 
 x-logging: &default-logging
   driver: json-file
   options: { max-size: "10m", max-file: "3" }
 
+# Short-lived STS session credentials (scripts/cliens_credentials.sh, 12 h), outside the repo.
+# Optional, so the stack still starts (and watches the copy) when they are missing or expired.
+x-cliens-aws-env: &cliens-aws-env
+  - path: "${CLIENS_AWS_ENV:-${HOME}/.config/pmims/cliens-aws.env}"
+    required: false
+
 services:
+  # ------------------------------------------------------------------
+  # Reaching the live CLIENS site
+  # ------------------------------------------------------------------
+  cliens-tunnel:
+    build:
+      context: ./services/cliens-tunnel
+      args: { SECURITY_REFRESH: "${SECURITY_REFRESH:-manual}" }
+    image: pmims/cliens-tunnel:local
+    container_name: pmims-cliens-tunnel
+    env_file: *cliens-aws-env
+    environment:
+      AWS_REGION: ap-south-1
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # The site as a visitor sees it (live site over the internet, the copy on this PC).
+  cliens-blackbox:
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: pmims-cliens-blackbox
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./monitoring/blackbox:/etc/blackbox:ro
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Chaos runner (profile "tools": only started by `make data-gen`). Runs the long dataset
+  # generation as a container so it survives closed terminals / sessions. It drives the CLIENS
+  # copy through the Docker socket and writes labels + exports into ./data via the repo mount.
+  chaos-runner:
+    build: ./chaos
+    image: pmims/chaos-runner:local
+    profiles: [tools]
+    init: true                 # PID 1 = tini: forwards `docker stop` (SIGTERM) to python
+    stop_grace_period: 120s    # time to remove the running faults cleanly
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/work
+    labels: { pmims.project: pmims, pmims.role: tools }
+    logging: *default-logging
+
+  # ------------------------------------------------------------------
+  # Monitoring
+  # ------------------------------------------------------------------
   prometheus:
     image: prom/prometheus:v3.5.0
+    container_name: pmims-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=7d
-      - --web.enable-lifecycle
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle   # allows `curl -X POST :9090/-/reload` after config edits
     volumes:
-      - ./monitoring/prometheus/prometheus.aws.yml:/etc/prometheus/prometheus.yml:ro
-      - ./monitoring/prometheus/rules/common:/etc/prometheus/rules/common:ro
-      - ./monitoring/prometheus/rules/aws:/etc/prometheus/rules/env:ro
+      # prometheus.yml, rules/*.yml and targets/live-probe.json (written by `make up`)
+      - ./monitoring/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
+    labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:9090:9090"]
-    mem_limit: 450m
     restart: unless-stopped
     logging: *default-logging
 
   alertmanager:
     image: prom/alertmanager:v0.28.1
+    container_name: pmims-alertmanager
     command:
       - --config.file=/etc/alertmanager/generated/alertmanager.yml
       - --storage.path=/alertmanager
     volumes:
+      # Rendered from .env by scripts/render_alertmanager.py (make up); gitignored.
       - ./monitoring/alertmanager/generated:/etc/alertmanager/generated:ro
       - ./monitoring/alertmanager/templates:/etc/alertmanager/templates:ro
       - alertmanager-data:/alertmanager
+    labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:9093:9093"]
-    mem_limit: 64m
     restart: unless-stopped
     logging: *default-logging
 
   loki:
     image: grafana/loki:3.5.3
+    container_name: pmims-loki
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
-      - ./monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./monitoring/loki:/etc/loki:ro
       - loki-data:/loki
-    ports: ["0.0.0.0:3100:3100"] # Promtail on the targets (security group: targets only)
-    mem_limit: 256m
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:3100:3100"]
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Logs of PMIMS's own services and of the CLIENS copy's containers -> Loki.
+  promtail:
+    image: grafana/promtail:3.5.3
+    container_name: pmims-promtail
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./monitoring/promtail:/etc/promtail:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    depends_on: [loki]
     restart: unless-stopped
     logging: *default-logging
 
   grafana:
     image: grafana/grafana:12.1.1
+    container_name: pmims-grafana
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set by the deploy from SSM}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/pmims-predictions.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/cliens-website.json
+    # Grafana saves the admin password in its database on the FIRST start and ignores later
+    # changes of GF_SECURITY_ADMIN_PASSWORD - .env and Grafana had drifted apart (login 401).
+    # Re-apply the .env password at every start, so "password from .env" is always true.
+    # Output is discarded: the value never reaches the logs.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        grafana cli --homepath "$$GF_PATHS_HOME" --config "$$GF_PATHS_CONFIG"
+        admin reset-admin-password "$$GF_SECURITY_ADMIN_PASSWORD" >/dev/null 2>&1 || true;
+        exec /run.sh
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
-    ports: ["0.0.0.0:3000:3000"] # security group: operator IP only
-    mem_limit: 256m
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus, loki]
     restart: unless-stopped
     logging: *default-logging
 
+  # ------------------------------------------------------------------
+  # AI: model registry + prediction service
+  # ------------------------------------------------------------------
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.22.1
+    container_name: pmims-mlflow
     command:
       - mlflow
       - server
       - --host=0.0.0.0
       - --port=5000
-      - --workers=1
+      - --workers=2
       - --backend-store-uri=sqlite:////mlflow/mlflow.db
       - --artifacts-destination=/mlflow/artifacts
       - --serve-artifacts
     volumes: [mlflow-data:/mlflow]
+    labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:5000:5000"]
-    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     logging: *default-logging
 
   ml-service:
-    image: ${ECR_REGISTRY}/pmims/ml-service:${IMAGE_TAG}
-    labels: { pmims.project: pmims, pmims.role: monitoring }
+    build: ./services/ml-service
+    image: pmims/ml-service:local
+    container_name: pmims-ml-service
     environment:
       PROMETHEUS_URL: http://prometheus:9090
       MLFLOW_TRACKING_URI: http://mlflow:5000
-      # The production model comes from THIS server's MLflow (trained on AWS episodes);
-      # /models is only a manual fallback - the local model is deliberately not shipped.
+      # Fallback if MLflow has no production model: the file written by `make retrain`.
       MODEL_PATH: /models/production.joblib
     volumes: [./models:/models:ro]
+    labels: { pmims.project: pmims, pmims.role: monitoring }
     ports: ["127.0.0.1:8010:8000"]
-    depends_on: [prometheus]
-    mem_limit: 512m
+    depends_on: [prometheus, mlflow]
     restart: unless-stopped
     logging: *default-logging
 
+  # ------------------------------------------------------------------
+  # Automatic fixes (allowlist, per-host live switch, audit log)
+  # ------------------------------------------------------------------
   remediation-service:
-    image: ${ECR_REGISTRY}/pmims/remediation-service:${IMAGE_TAG}
-    container_name: pmims-remediation-service # same name as locally (dashboard log panel)
-    labels: { pmims.project: pmims, pmims.role: monitoring }
+    build: ./services/remediation-service
+    image: pmims/remediation-service:local
+    container_name: pmims-remediation-service
+    env_file: *cliens-aws-env   # the live site's fixes go through SSM with these credentials
     environment:
+      AWS_REGION: ap-south-1
+      KNOWN_HOSTS: cliens,cliens-local
+      # The live site through SSM Run Command (fixed commands), the copy through Docker.
+      HOST_EXECUTORS: cliens=cliens-ssm,cliens-local=cliens-local-docker
+      # Nothing is executed unless .env says so: DRY_RUN stays true, and only the hosts in
+      # CLIENS_LIVE_HOSTS get real fixes (owner approval 2026-12-02 for the site). Without
+      # .env the live site is forced into dry-run whatever else is set.
       DRY_RUN: ${DRY_RUN:-true}
-      EXECUTOR: aws-ssm
-      AWS_REGION: ${AWS_REGION:-ap-south-1}
-      KNOWN_HOSTS: target-1,target-2
+      FORCE_DRY_RUN_HOSTS: "${CLIENS_FORCE_DRY_RUN_HOSTS-cliens}"
+      LIVE_HOSTS: "${CLIENS_LIVE_HOSTS-}"
       COOLDOWN_SECONDS: "600"
       MAX_ACTIONS_PER_HOUR: "6"
       AUDIT_FILE: /var/log/pmims/remediation-audit.jsonl
-      APP_IMAGE: ${ECR_REGISTRY}/pmims/sample-app:${IMAGE_TAG}
-    volumes: [remediation-logs:/var/log/pmims]
-    ports: ["127.0.0.1:8020:8000"]
-    mem_limit: 160m
-    restart: unless-stopped
-    logging: *default-logging
-
-  # Ships this server's own container logs (remediation audit, ML service) to Loki.
-  promtail:
-    image: grafana/promtail:3.5.3
-    command: ["-config.file=/etc/promtail/promtail.yml", "-config.expand-env=true"]
-    environment:
-      LOKI_URL: http://loki:3100/loki/api/v1/push
-      PMIMS_HOST: monitoring
+    # To restart the copy's containers the service talks to the Docker socket, which requires
+    # root in the container - equivalent to root on the Docker host, so the allowlist, the
+    # fixed container names and the per-host live switch are what keep it safe. The live site
+    # is never reached through Docker: only through SSM with an instance-scoped command set.
+    user: "0:0"
     volumes:
-      - ./monitoring/promtail/promtail.aws.yml:/etc/promtail/promtail.yml:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    depends_on: [loki]
-    mem_limit: 96m
+      - /var/run/docker.sock:/var/run/docker.sock
+      - remediation-logs:/var/log/pmims
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:8020:8000"]
     restart: unless-stopped
     logging: *default-logging
 
-  loadgen:
-    image: python:3.12-slim-bookworm
-    command: ["python", "-u", "/app/loadgen.py"]
+  # ------------------------------------------------------------------
+  # Control Room: the visual, plain-English page (http://localhost:8090)
+  # ------------------------------------------------------------------
+  control-room:
+    build: ./services/control-room
+    image: pmims/control-room:local
+    container_name: pmims-control-room
     environment:
-      TARGETS: ${LOADGEN_TARGETS:?set by the deploy}
-      BASE_RPS: "5"
-      PERIOD_SECONDS: "1800"
-    volumes: [./services/loadgen/loadgen.py:/app/loadgen.py:ro]
-    mem_limit: 64m
+      PROMETHEUS_URL: http://prometheus:9090
+      ML_URL: http://ml-service:8000
+      REMEDIATION_URL: http://remediation-service:8000
+      GRAFANA_URL: http://grafana:3000
+      HOSTS: cliens,cliens-local   # one board each: the live site and the test copy
+      DEMO_ENABLED: "true"         # the test buttons: the CLIENS copy only (control_room/demo.py)
+      DEMO_RAMP_MINUTES: "10"
+    # The test buttons run chaos/run.py against the CLIENS copy's containers through the Docker
+    # socket (root in the container). The scenarios and the single target come from fixed
+    # tables (control_room/demo.py); no user text reaches a command, and the live site cannot
+    # be selected.
+    user: "0:0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/work:ro                # chaos tooling (read-only)
+      - ./data:/work/data          # test labels + log (excluded from training)
+    depends_on: [prometheus, ml-service, remediation-service]
+    labels: { pmims.project: pmims, pmims.role: monitoring }
+    ports: ["127.0.0.1:8090:8000"]
     restart: unless-stopped
     logging: *default-logging
 
 volumes:
+  remediation-logs:
   prometheus-data:
   alertmanager-data:
   loki-data:
   grafana-data:
   mlflow-data:
-  remediation-logs:

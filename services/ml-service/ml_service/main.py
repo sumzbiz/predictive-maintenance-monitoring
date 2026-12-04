@@ -3,7 +3,9 @@
 Every CYCLE_SECONDS (30 s, = the Prometheus rule evaluation interval):
   1. pull the last 35 minutes of the normalised pmims:* series for every host (Prometheus API)
   2. build the same features as in training (ml_service.features)
-  3. run the three models on the newest row of each host:
+  3. run the three models on the newest row of each host whose data is fresh (a host whose
+     data has stopped, e.g. the live site while its tunnel is down, gets no predictions and
+     its old values are withdrawn from /metrics):
        anomaly score         IsolationForest per host               -> pmims_anomaly_score
        failure probability   RandomForest, per failure type         -> pmims_failure_probability
        time to exhaustion    Holt trend forecast, disk & memory -> pmims_time_to_exhaustion_hours
@@ -43,6 +45,8 @@ MODEL_NAME = os.getenv("MODEL_NAME", "pmims-failure-predictor")
 MODEL_ALIAS = os.getenv("MODEL_ALIAS", "production")
 MODEL_PATH = Path(os.getenv("MODEL_PATH", "/models/production.joblib"))
 MODEL_REFRESH_SECONDS = int(os.getenv("MODEL_REFRESH_SECONDS", "300"))
+# A host whose newest observed row is older than this is not being observed right now.
+MAX_ROW_AGE_S = int(os.getenv("MAX_ROW_AGE_S", "120"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ml_service")
@@ -170,13 +174,24 @@ async def fetch_history(client: httpx.AsyncClient, now: float) -> pd.DataFrame:
     return frame
 
 
-def predict_hosts(history: pd.DataFrame, bundle: ModelBundle | None) -> dict[str, dict]:
-    """Predictions for the newest row of every host (pure function, unit-tested)."""
+def predict_hosts(
+    history: pd.DataFrame, bundle: ModelBundle | None, now: float | None = None
+) -> dict[str, dict]:
+    """Predictions for the newest row of every host (pure function, unit-tested).
+
+    With `now`, only hosts whose newest observed row is at most MAX_ROW_AGE_S old. On
+    2026-12-02 the live site's data stopped for 48 minutes (its tunnel was down), yet risks of
+    up to 55 % kept being published for it: two false warnings. A host whose data has stopped
+    now gets no predictions until its data is back (replayed: none from 10:10 to 10:57).
+    """
     results: dict[str, dict] = {}
     if history.empty:
         return results
     feats = build_features(history)
     latest = feats.sort_values("timestamp").groupby("host").tail(1).set_index("host", drop=False)
+    if now is not None:
+        latest = latest[latest["timestamp"] >= now - MAX_ROW_AGE_S]
+        history = history[history["host"].isin(latest.index)]
     for host, raw in history.sort_values("timestamp").groupby("host"):
         results[host] = {
             "timestamp": float(raw["timestamp"].max()),
@@ -185,7 +200,7 @@ def predict_hosts(history: pd.DataFrame, bundle: ModelBundle | None) -> dict[str
                 for resource in ("disk", "memory")
             },
         }
-    if bundle is None:
+    if bundle is None or latest.empty:
         return results
     probabilities = bundle.failure_probabilities(latest)
     anomaly = bundle.anomaly_scores(latest)
@@ -205,24 +220,44 @@ def predict_hosts(history: pd.DataFrame, bundle: ModelBundle | None) -> dict[str
     return results
 
 
+# Every label set published per host, so a host that is no longer observed can be withdrawn.
+_PUBLISHED: dict[str, set[tuple[Gauge, tuple[str, ...]]]] = {}
+
+
+def _set(gauge: Gauge, labels: tuple[str, ...], value: float) -> None:
+    gauge.labels(*labels).set(value)
+    _PUBLISHED.setdefault(labels[0], set()).add((gauge, labels))
+
+
+def withdraw(host: str) -> None:
+    """Remove all of a host's series from /metrics: its old values must not linger (Prometheus
+    marks the series stale, so an alert on them resolves instead of firing on old data)."""
+    for gauge, labels in _PUBLISHED.pop(host, set()):
+        with contextlib.suppress(KeyError):
+            gauge.remove(*labels)
+
+
 def publish(results: dict[str, dict]) -> None:
+    for host in set(_PUBLISHED) - set(results):
+        withdraw(host)
+        logger.warning("no fresh data for %s: its predictions are withdrawn", host)
     for host, r in results.items():
         for resource, hours in r["time_to_exhaustion_hours"].items():
-            TIME_TO_EXHAUSTION.labels(host=host, resource=resource).set(round(hours, 3))
+            _set(TIME_TO_EXHAUSTION, (host, resource), round(hours, 3))
         if "failure_probability" in r:
             for failure_type, p in r["failure_probability"].items():
-                FAILURE_PROBABILITY.labels(host=host, failure_type=failure_type).set(round(p, 4))
-            ANOMALY_SCORE.labels(host=host).set(round(r["anomaly_score"], 4))
-            HOST_TRAINED.labels(host=host).set(1 if r.get("trained_on_host") else 0)
+                _set(FAILURE_PROBABILITY, (host, failure_type), round(p, 4))
+            _set(ANOMALY_SCORE, (host,), round(r["anomaly_score"], 4))
+            _set(HOST_TRAINED, (host,), 1 if r.get("trained_on_host") else 0)
         for signal, score in r.get("drift", {}).get("by_signal", {}).items():
-            DRIFT.labels(host=host, signal=signal).set(score)
+            _set(DRIFT, (host, signal), score)
 
 
 async def cycle(client: httpx.AsyncClient) -> None:
     started = time.time()
     await asyncio.to_thread(MODELS.refresh)
     history = await fetch_history(client, started)
-    results = await asyncio.to_thread(predict_hosts, history, MODELS.bundle)
+    results = await asyncio.to_thread(predict_hosts, history, MODELS.bundle, started)
     publish(results)
     LAST_PREDICTIONS.clear()
     LAST_PREDICTIONS.update(results)

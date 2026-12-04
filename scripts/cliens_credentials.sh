@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Short-lived AWS credentials for the CLIENS overlay (SSM tunnel + remediation executor).
+# Short-lived AWS credentials for watching the live CLIENS site (SSM tunnel + its fixes).
 #
 # Uses only the limited `pmims` profile (IAM user pmims-deployer); the long-lived key never
 # leaves ~/.aws. STS GetSessionToken returns credentials that expire on their own (12 h by
 # default), so the containers never hold a permanent key. The file lives OUTSIDE the repo
 # with mode 600, and no credential value is ever printed.
 #
-#   bash scripts/cliens_credentials.sh          # called by `make cliens-up`
+#   bash scripts/cliens_credentials.sh          # called by `make up` (and `make creds`)
 set -euo pipefail
 
 PROFILE="${CLIENS_AWS_PROFILE:-pmims}"

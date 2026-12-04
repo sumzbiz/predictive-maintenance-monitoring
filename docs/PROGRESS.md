@@ -14,6 +14,7 @@ Updated at the end of every phase: **done / next / blockers**.
 | 7 – Evaluation | ✅ 12/12 AWS failures predicted (median lead 12.2 min, F1 0.96); 0 alerts in 15.5 h idle |
 | 8 – Documentation | ✅ README (setup in < 10 commands, CI/CD), ARCHITECTURE (+ CI/CD), RESULTS, VIVA_NOTES, RUNBOOK, DEMO |
 | + Enhancements | ✅ after-effect fixed (healthy-host alert time −70 % local / −87 % AWS), drift guard (catches the local-model-on-AWS mistake) – RESULTS §5 |
+| + Real website | ✅ CLIENS watched live through SSM (2026-12-02); **since 2026-12-05 PMIMS is CLIENS-only**: lab removed (tag `lab-final`), always-on test copy, weekly retraining – see the last entry |
 
 ---
 
@@ -462,3 +463,82 @@ measured results: docs/CLIENS.md.
   2-minute window, scrape-time stamps); drift warnings for untrained hosts were redundant
   (now inhibited). Live-site check failures at 01:25 and 02:00 were this PC's connection
   (the tunnel dropped at the same moment); no false alarm was sent.
+
+---
+
+## PMIMS becomes CLIENS-only (2026-12-05, branch `feat/cliens-only`)
+
+Owner decisions (docs/CLIENS.md): delete both demos from the code, keep the CLIENS test copy
+always on, keep model v4, `make deploy`/`destroy` = CLIENS's own Terraform, keep the lab's
+results as history (git tag `lab-final`), retrain weekly through a Windows task.
+### Done
+- Removed: sample app, load generator, target containers, cAdvisor of the lab, their tests,
+  PMIMS's AWS Terraform (envs/dev + modules), `deploy/` scripts, AWS compose/rules/promtail,
+  `cd.yml` + `retrain.yml`, the CLIENS overlay (now merged into the one `docker-compose.yml`).
+- One Prometheus config with both CLIENS hosts inline; rules flattened into
+  `monitoring/prometheus/rules/`; the live site's outside-check URL comes from CLIENS's
+  Terraform output (`make up` writes `targets/live-probe.json`).
+- Failure tests: memory leak, CPU overload, API crash and the new **website down** (stops the
+  copy's web server → `CliensSiteDown` → `restart_web`); only the copy can be targeted. A sudden
+  test now ends as soon as something repairs it, so the measured downtime is the real one.
+- Remediation: allowlist `clean_old_logs`, `restart_container`, `restart_web`, `notify_only`
+  (`scale_out_app` removed: the CLIENS API runs one worker by design); `.env`
+  `CLIENS_LIVE_HOSTS=cliens,cliens-local`.
+- Control Room: two boards (LIVE / COPY), CLIENS test console, sudden-test texts, "Sudden failure,
+  repaired automatically" outcome, CLIENS results tab (every number checked against RESULTS §7 by
+  a test).
+- Learning: `make retrain` (last 7 days → train → promote only if better, at low CPU priority),
+  Windows task **PMIMS-weekly-retrain** installed (Sundays 11:00, catches up after sleep).
+- **One test at a time on the copy**, whichever tool starts it: every test's start event now
+  carries its latest possible end (`latest_end`) and a `finished` event marks its end;
+  `chaos/run.py` refuses to start while another test is running (exit 3), the Control Room asks
+  `chaos/run.py --check` before it starts one, `make e2e` refuses, data generation waits.
+- **No predictions without fresh data**: the ML service skips a host whose newest observed row is
+  older than 2 minutes and withdraws its series from `/metrics` (no alert can fire on old values).
+- Results: RESULTS §7.2 (website-down and memory-leak end-to-end tests with live fixes on the
+  copy, an unplanned automatic repair, the live site's alert history since model v4).
+- Makefile rewritten (`up`, `status`, `copy-up`, `chaos`, `e2e`, `retrain`, `plan/apply/deploy/
+  smoke/destroy` for CLIENS); README, ARCHITECTURE, RUNBOOK, DEMO, VIVA_NOTES, CLIENS, RESULTS
+  updated; PLAN kept with a note.
+- Checks: ruff clean, 118 tests pass (coverage 80 %), promtool/amtool + alert-rule unit tests
+  pass, `make status`: all 14 scrape targets up, both hosts' series present, every Grafana panel
+  has data. The two steps of `make retrain` run by hand, without `--promote`: the 7-day export
+  and the training work (candidate F1 0.941 overall, 0.927 on CLIENS; production v4 recorded
+  0.928, so the first weekly run will probably promote), production untouched.
+### Problems met and their root causes
+- `docker compose up --build control-room` also rebuilt and recreated the ML and fix services:
+  with `--build` compose rebuilds a service's dependencies too, and their build context had
+  changed because the services had no `.dockerignore` (the test run's `__pycache__` went into
+  the context). Added `.dockerignore` files.
+- The recreated fix service failed every request (`get_logger() takes 1 positional argument`):
+  a one-line comment edit in its `requirements.txt` invalidated the cached `pip install` layer;
+  the fresh install pulled `opentelemetry-api` 1.46.0 (unpinned, via FastAPI), whose changed
+  `get_logger()` breaks FastAPI 0.165's built-in telemetry. The ML service still had 1.45.2
+  (via MLflow's pins). Pinned `opentelemetry-api==1.45.2` in all three FastAPI services; the fix
+  service was unavailable for about 2.5 minutes (19:42:47-19:45:13 UTC, 4 Dec); no alert arrived
+  in that time.
+  Lesson: a fresh build (CI's too) is only reproducible with pinned transitive dependencies; a
+  lock file is future work.
+- The Control Room's "recent auto-fix" chip collapsed to a thin bar in short windows (flex item
+  with `overflow: hidden`); it now keeps its height.
+- **Two tests ran on the copy at once** (4 Dec 19:46): a *Website down* test was started from
+  the Control Room while `make e2e` ran a memory leak. Root cause: the Control Room only knew
+  about its own test process; nothing shared "a test is running" between tools. The label files
+  were already shared by all tools, so they now carry it (`latest_end`, `finished`); a killed
+  test blocks the copy only until its planned end.
+- **My rebuild of the Control Room killed that test** (19:49:35): its test process runs inside
+  the Control Room container, so it could neither restart the web server nor record its end.
+  PMIMS's own `restart_web` repaired the site 11 s later (2.2 min down in all, RESULTS §7.2).
+  Lesson: check `chaos/run.py --check` before restarting the Control Room.
+- **The live site's two AI warnings since model v4 (2 Dec 10:13 and 10:23, cpu_spike) were made
+  without data**: from 10:08:30 to 10:56:45 no data arrived from the site (tunnel and outside check
+  down), yet the ML service kept publishing risks for it, up to 55 %. Root cause: it predicted
+  for every host in its 35-min history, however old that host's newest row was. A replay with
+  the stored data gives a steady 24 % instead of the 55 % peaks, so the peaks themselves stay
+  unexplained; the fix removes the whole case (replayed: no predictions 10:10-10:57).
+- The end-to-end script printed a "lead time" for a prevented failure (time to the end of the
+  test); it now reports a lead time only when a failure happened, otherwise the warning time.
+- The mission log showed "unknown: no automatic fix..." for alerts about PMIMS's own services
+  (`TargetDown` has no host label); it now names the service.
+### Not touched (as decided)
+- AWS: the old PMIMS state bucket + lock table and the two `/pmims/*` SSM parameters.

@@ -37,7 +37,7 @@ while true; do
   elif [ "$count" -gt 1 ]; then
     log "$count running CLIENS instances found; refusing to guess which one to watch"
   else
-    log "no running CLIENS instance found (or the credentials expired: run make cliens-up)"
+    log "no running CLIENS instance found (or the credentials expired: run make up)"
   fi
   sleep "$RETRY_SECONDS"
 done

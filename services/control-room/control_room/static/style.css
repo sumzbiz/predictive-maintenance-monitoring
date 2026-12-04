@@ -176,7 +176,7 @@ main { padding: 14px 22px 22px; }
   body.one-screen .trace figcaption { display: none; }
   body.one-screen .trace svg { min-height: 0; }
   body.one-screen .srv__foot:not(.srv__foot--warn) { display: none; }
-  body.one-screen .fixchip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; display: block; }
+  body.one-screen .fixchip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; display: block; flex: none; }
   body.one-screen .pipeline { padding: 6px 12px; }
   body.one-screen .step { padding: 4px 10px; }
   body.one-screen .other-tab { height: 100%; overflow-y: auto; }
@@ -281,6 +281,7 @@ body.one-screen .events { max-height: none; }
 .incident { --tone: var(--muted); display: grid; grid-template-columns: minmax(260px, 1fr) 1.6fr; gap: 18px; align-items: center; }
 .incident[data-outcome="prevented"] { --tone: var(--nominal); }
 .incident[data-outcome="failed_warned"] { --tone: var(--caution); }
+.incident[data-outcome="failed_fixed"] { --tone: var(--caution); }
 .incident[data-outcome="failed"] { --tone: var(--alarm); }
 .incident[data-outcome="running"] { --tone: var(--info); }
 .incident__headline { margin: 0; font-size: 1.3rem; font-weight: 700; line-height: 1.1; color: var(--tone); letter-spacing: 0.04em; text-transform: uppercase; }
@@ -373,6 +374,7 @@ body.one-screen .events { max-height: none; }
 .badge { display: inline-block; padding: 1px 9px; border-radius: 5px; font-size: 0.78rem; font-weight: 700; white-space: nowrap; letter-spacing: 0.06em; text-transform: uppercase; }
 .badge--prevented { background: color-mix(in srgb, var(--nominal) 16%, transparent); color: var(--nominal); }
 .badge--failed_warned { background: color-mix(in srgb, var(--caution) 16%, transparent); color: var(--caution); }
+.badge--failed_fixed { background: color-mix(in srgb, var(--caution) 16%, transparent); color: var(--caution); }
 .badge--failed { background: color-mix(in srgb, var(--alarm) 16%, transparent); color: var(--alarm); }
 .badge--running { background: color-mix(in srgb, var(--info) 16%, transparent); color: var(--info); }
 .badge--no_failure, .badge--unknown { background: color-mix(in srgb, var(--muted) 15%, transparent); color: var(--muted); }

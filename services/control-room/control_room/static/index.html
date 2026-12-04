@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PMIMS Mission Control</title>
-  <meta name="description" content="Live view of the predictive maintenance system: AI warnings before server failures, and automatic fixes.">
+  <title>PMIMS Mission Control - CLIENS</title>
+  <meta name="description" content="Live view of PMIMS watching the CLIENS website: AI warnings before failures, and automatic fixes.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2306101F'/%3E%3Cpath d='M6 21a10 10 0 0 1 20 0' fill='none' stroke='%23FF6A13' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M16 21l6-8' stroke='%23EEF3FB' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
   <script>
     // Theme + text size before the first paint (no flash): saved choice, else the OS setting.
@@ -16,7 +16,7 @@
       if (size) root.dataset.size = size;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=16">
+  <link rel="stylesheet" href="/static/style.css?v=18">
 </head>
 <body class="one-screen">
   <a class="skip" href="#panel-live">Skip to the live view</a>
@@ -26,7 +26,7 @@
       <svg class="mission__mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 22a11 11 0 0 1 22 0" /><path d="M16 22 23 13" stroke="currentColor" /></svg>
       <div>
         <h1 class="mission__title"><b>PMIMS</b> Mission Control</h1>
-        <p class="mission__tag">Predicting server failures before they happen</p>
+        <p class="mission__tag">Watching the CLIENS website - predicting failures before they happen</p>
       </div>
     </div>
     <p class="verdict" id="verdict" data-status="unknown" aria-live="polite">
@@ -66,18 +66,18 @@
     <section class="live-grid" id="panel-live" role="tabpanel" aria-labelledby="tab-live">
       <div class="panel pipeline" id="pipeline">
         <h2 class="panel__title">Pipeline
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="How the system works, in five steps: servers run, data is collected every 15 seconds, the AI recognises the build-up of a failure, a warning goes out if the risk stays high for 2 minutes, and a safe pre-approved fix is applied and written down. The lit step is where the system is right now.">?</button>
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="How the system works, in five steps: the website runs, data is collected every 15 seconds, the AI recognises the build-up of a failure, a warning goes out if the risk stays high for 2 minutes, and a safe pre-approved fix is applied and written down. The lit step is where the system is right now.">?</button>
         </h2>
         <ol class="steps" id="steps">
-          <li class="step" data-step="1" title="Two servers host a web app with real traffic."><span class="step__n">1</span>Servers run</li>
-          <li class="step" data-step="2" title="CPU, memory, disk and app health, every 15 seconds."><span class="step__n">2</span>Data collected</li>
+          <li class="step" data-step="1" title="The CLIENS website runs on AWS, and its test copy on this PC."><span class="step__n">1</span>Site runs</li>
+          <li class="step" data-step="2" title="CPU, memory, disk, API health and outside checks, every 15 seconds."><span class="step__n">2</span>Data collected</li>
           <li class="step" data-step="3" title="It recognises the build-up of a failure in the last 15 minutes."><span class="step__n">3</span>AI spots trouble</li>
           <li class="step" data-step="4" title="If the risk stays high for 2 minutes, the team is warned."><span class="step__n">4</span>Early warning</li>
           <li class="step" data-step="5" title="A safe, pre-approved fix is applied, and written down."><span class="step__n">5</span>Auto-fix</li>
         </ol>
       </div>
 
-      <!-- server status boards are inserted here by app.js (#srv-target-1, #srv-target-2) -->
+      <!-- status boards are inserted here by app.js (#srv-cliens, #srv-cliens-local) -->
 
       <section class="panel log" id="log" aria-labelledby="log-title">
         <h2 class="panel__title" id="log-title">Mission log
@@ -102,18 +102,18 @@
 
       <section class="panel console" id="console" aria-labelledby="console-title">
         <h2 class="panel__title" id="console-title">Test console
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="This causes a real problem on a simulated server in this lab, slowly, like a real incident. It cannot touch anything else, and Stop removes it at any time. Test runs are kept out of the AI's training data.">?</button>
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="This causes a real problem on the CLIENS test copy on this PC - never on the live website. A leak or an overload builds up slowly, like a real incident; a crash or a website outage happens suddenly. Stop removes it at any time. Test runs are kept out of the AI's training data.">?</button>
         </h2>
         <div id="console-idle">
-          <p class="console__intro">Cause a problem on purpose and watch the AI warn before the server breaks.</p>
-          <fieldset class="targets" id="targets"><legend>Server</legend></fieldset>
+          <p class="console__intro">Cause a problem on the test copy and watch the AI warn before it breaks - or the auto-fix repair it.</p>
+          <fieldset class="targets" id="targets"><legend>Where</legend></fieldset>
           <div class="scenarios" id="scenarios"></div>
         </div>
         <div class="running" id="running" hidden>
           <p class="running__text" id="running-text"></p>
           <div class="progress" role="progressbar" aria-label="Test progress" aria-valuemin="0" aria-valuemax="100" id="progress"><span id="progress-bar"></span></div>
           <div class="running__row">
-            <p class="running__hint">Watch the server board: its risk should rise within a few minutes.</p>
+            <p class="running__hint" id="running-hint">Watch the test copy's board: its risk should rise within a few minutes.</p>
             <button class="btn-stop" id="stop" type="button">Stop test</button>
           </div>
         </div>
@@ -125,7 +125,7 @@
     <section class="other-tab" id="panel-results" role="tabpanel" aria-labelledby="tab-results" hidden>
       <div class="panel">
         <h2 class="panel__title">Measured results
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Measured on real cloud servers (AWS) and in this lab. Every number here also appears in docs/RESULTS.md, and a test checks that.">?</button>
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Measured on the CLIENS website and its test copy. Every number here also appears in docs/RESULTS.md, and a test checks that.">?</button>
         </h2>
         <p class="results__lead" id="results-lead"></p>
         <figure class="lead-chart">
@@ -146,7 +146,7 @@
         <h2 class="panel__title">Incident history <span class="sub">every recorded test, newest first</span></h2>
         <table class="history__table">
           <thead>
-            <tr><th scope="col">When</th><th scope="col">Server</th><th scope="col">Problem</th><th scope="col">Outcome</th><th scope="col">AI warning</th><th scope="col">Old-style alarm</th></tr>
+            <tr><th scope="col">When</th><th scope="col">Where</th><th scope="col">Problem</th><th scope="col">Outcome</th><th scope="col">AI warning</th><th scope="col">Old-style alarm</th></tr>
           </thead>
           <tbody id="history-rows"></tbody>
         </table>
@@ -205,7 +205,7 @@
       <div class="srv__main">
         <div>
           <span class="readout__label">Chance of failure, next 30 min
-            <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="The AI's estimate that this server fails within the next 30 minutes. If it stays above 50 % (the white mark) for 2 minutes, a warning goes out.">?</button>
+            <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="The AI's estimate that this site fails within the next 30 minutes. If it stays above 50 % (the white mark) for 2 minutes, a warning goes out.">?</button>
           </span>
           <p class="readout__value risk" role="img"><span class="risk__num">--</span><span class="risk__unit">%</span></p>
         </div>
@@ -238,6 +238,6 @@
     </article>
   </template>
 
-  <script src="/static/app.js?v=16" defer></script>
+  <script src="/static/app.js?v=18" defer></script>
 </body>
 </html>
