@@ -241,6 +241,11 @@ def test_model_card_reads_the_report_of_the_running_model(tmp_path):
     assert card["features"][0] == {"name": "memory", "plain": "Memory use right now", "weight": 1.0}
     assert card["features"][1]["plain"] == "How fast the disk use is changing, last 5 minutes"
     assert model_card.plain_feature("memory_drop_15m").startswith("How far the memory use")
+    # a CLIENS model keeps its report in "<version>-cliens" (scripts/cliens_train.py)
+    folder.rename(tmp_path / "20261202-020451-cliens")
+    cliens = model_card.build("20261202-020451", tmp_path)
+    assert cliens["trained"] == "02 Dec 2026, 02:04 UTC"
+    assert cliens["source"].startswith("data/eval/20261202-020451-cliens/")
     # only real report folders: no paths, no missing reports
     assert model_card.build("../secrets", tmp_path) is None
     assert model_card.build("20990101-000000", tmp_path) is None

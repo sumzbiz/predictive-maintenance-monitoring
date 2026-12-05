@@ -11,20 +11,20 @@ make status                  # RESULT: ALL CHECKS PASSED
 curl -s localhost:8010/health   # models_loaded: true, model 20261202-020451 (v4)
 ```
 
-* Both boards should be NOMINAL, risk below 30 %. If the copy was just started, give it ~10
+* Both monitors should say **Normal**, risk below 30 %. If the copy was just started, give it ~10
   minutes: its first minutes after a restart look unusual to the AI.
 * Open <http://localhost:8090> (Mission Control). On a projector: **Day mode** and **Large
-  text** (top right; remembered in that browser). **Show me around** is a 7-step tour.
+  text** (bottom right; remembered in that browser). **Show me around** is a 7-step tour.
 * Open Slack (the alerts channel). Optional: Grafana <http://localhost:3000> → **CLIENS website**.
 
 ## The script (Mission Control, no terminal)
 
 | Time | Do | Say |
 |---|---|---|
-| 0:00 | Point at the two boards: **LIVE** (CLIENS website) and **COPY** (CLIENS test copy) | "This is a real website on AWS, and an exact copy of it on this laptop, sized like the real server. The big number is the AI's chance that the site fails in the next 30 minutes." |
+| 0:00 | Point at the two monitors: **LIVE** (CLIENS website) and **COPY** (CLIENS test copy) | "This works like a patient monitor in a hospital, but for websites. This is a real website on AWS, and an exact copy of it on this laptop, sized like the real server. The big number is the AI's chance that the site fails in the next 30 minutes; the lines are CPU, memory and disk over the last half hour." |
 | 0:30 | **Test console** → **Memory leak** → Start | "I make the copy's API leak memory, the way real services do. Tests only ever run on the copy: the live site cannot be selected." |
-| 2:00 | The copy's memory rises; the orange countdown "memory full in …" appears | "The trend forecast already says when the memory will run out." |
-| 4:00 | COPY turns **CAUTION**; the log says **AI predicts a memory leak … (NN % sure)** | "That is the early warning, minutes before the crash. The same message goes to Slack with the reason, confidence and a suggested action." |
+| 2:00 | The copy's blue memory line climbs; the countdown "Memory full in …" appears at the bottom of its monitor | "The trend forecast already says when the memory will run out." |
+| 4:00 | COPY's alarm bar lights amber and it says **Warning**; the log says **AI predicts a memory leak … (NN % sure)** | "That is the early warning, minutes before the crash. The same message goes to Slack with the reason, confidence and a suggested action." |
 | 4:30 | **Auto-fix: restarted the API**; the incident shows T+ times and **Failure prevented** | "The system restarted the API, one of four pre-approved actions. The leak never reached the crash. When this exact leak ran without the fix, it crashed the API after 12 to 15 minutes." |
 | 5:00 | **Results** tab | "Over the tests, the AI warned before 6 of 6 build-up failures, about 11 minutes early. The classic threshold alarms never went off, and on the live site it raised one false alarm in 4.7 hours." |
 

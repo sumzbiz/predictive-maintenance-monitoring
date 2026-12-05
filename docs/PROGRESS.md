@@ -548,3 +548,14 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   live site and its `pmims-cliens-*` IAM role, the `pmims-deployer` user and its policy.
 - Still in the repository: `infra/bootstrap` (the Terraform that created them), `make
   destroy-bootstrap` and the CI job that validates it - now dead code, to be removed.
+
+### Control Room redesign (owner request, 2026-12-05)
+- New look: a bedside patient monitor per site (failure risk, CPU, memory and disk waveforms of
+  the last 30 minutes, big numbers, an alarm bar on top), the test buttons drawn as the
+  waveform each failure causes, plain status words (Normal / Warning / Down), a system bar at
+  the bottom (model, auto-fix mode, engineer links, display settings), day mode as ECG paper.
+  Same data, API, tour and tests. System fonts only (works offline).
+- Bug found while checking it: "The AI" tab had shown "No report found" since model v4,
+  because CLIENS models keep their report in `data/eval/<version>-cliens/`. Fixed + tested.
+- Checked in the browser: night and day mode, every tab, the tour, large text on a 640 px high
+  screen (it now scrolls instead of cutting), a phone-width layout, warning and failure looks.

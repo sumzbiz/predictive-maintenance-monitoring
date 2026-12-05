@@ -56,7 +56,11 @@ def build(version: str | None, eval_root: Path, top: int = 8) -> dict | None:
     """The card for one model version, or None if its report is not available."""
     if not version or "/" in version or ".." in version:
         return None
-    folder = eval_root / version
+    # CLIENS models keep their report in "<version>-cliens" (scripts/cliens_train.py)
+    folder = next(
+        (f for f in (eval_root / version, eval_root / f"{version}-cliens") if f.is_dir()),
+        eval_root / version,
+    )
     try:
         metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
         with (folder / "feature_importances.csv").open(encoding="utf-8") as fh:
@@ -103,5 +107,5 @@ def build(version: str | None, eval_root: Path, top: int = 8) -> dict | None:
             {"name": n, "plain": plain_feature(n), "weight": round(v / biggest, 3)}
             for n, v in rows[:top]
         ],
-        "source": f"data/eval/{version}/ (written by train.py)",
+        "source": f"data/eval/{folder.name}/ (written when the model was trained)",
     }
