@@ -4,8 +4,8 @@ Alertmanager sends every alert here (webhook). For each alert the service:
   1. decides on an action with the fixed policy (remediation_service.policy): allowlist,
      failure-type mapping, known hosts, cooldown, rate limit;
   2. in DRY_RUN mode (the DEFAULT) only logs what it WOULD do - the exact operation;
-     with DRY_RUN=false it executes the action through the executor (Docker locally,
-     AWS SSM Run Command in the cloud);
+     only hosts their owner approved (LIVE_HOSTS) get the action executed, through the
+     host's executor (the live CLIENS site: AWS SSM Run Command; its copy on this PC: Docker);
   3. writes an audit record for every decision, including skips: JSON lines to stdout
      (-> Promtail -> Loki -> Grafana), to AUDIT_FILE, and to GET /actions.
 """
@@ -24,13 +24,40 @@ from fastapi import FastAPI, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
 from pydantic import BaseModel, Field
 
-from remediation_service.executors import make_executor
+from remediation_service.executors import make_routed_executor
 from remediation_service.policy import ALLOWLIST, Guard, decide
 
 # DRY_RUN is True unless explicitly set to "false": the safe default.
 DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
-EXECUTOR = make_executor(os.getenv("EXECUTOR", "none"))
-KNOWN_HOSTS = {h.strip() for h in os.getenv("KNOWN_HOSTS", "target-1,target-2").split(",") if h}
+# Each host has its own executor (the live site via SSM, the copy via Docker); a host
+# without a route gets EXECUTOR (default none: nothing can be executed there).
+EXECUTOR = make_routed_executor(
+    os.getenv("EXECUTOR", "none"),
+    os.getenv("HOST_EXECUTORS", "cliens=cliens-ssm,cliens-local=cliens-local-docker"),
+)
+KNOWN_HOSTS = {
+    h.strip() for h in os.getenv("KNOWN_HOSTS", "cliens,cliens-local").split(",") if h.strip()
+}
+# Hosts that stay in DRY_RUN whatever else is set (docker-compose.yml puts the live site here
+# unless .env says otherwise), so no setting can switch on automatic changes to the
+# production site by accident.
+FORCE_DRY_RUN_HOSTS = {
+    h.strip() for h in os.getenv("FORCE_DRY_RUN_HOSTS", "").split(",") if h.strip()
+}
+# Hosts their owner approved for live fixes, executed even while DRY_RUN is on
+# (the CLIENS website, 2026-12-02). FORCE_DRY_RUN_HOSTS still wins over this list.
+LIVE_HOSTS = {h.strip() for h in os.getenv("LIVE_HOSTS", "").split(",") if h.strip()}
+
+
+def is_dry_run(host: str) -> bool:
+    """Decide per host: forced dry-run > approved live host > the global DRY_RUN."""
+    if host in FORCE_DRY_RUN_HOSTS:
+        return True
+    if host in LIVE_HOSTS:
+        return False
+    return DRY_RUN
+
+
 GUARD = Guard(
     cooldown_s=float(os.getenv("COOLDOWN_SECONDS", "600")),
     max_per_hour=int(os.getenv("MAX_ACTIONS_PER_HOUR", "6")),
@@ -103,7 +130,7 @@ def audit(record: dict) -> dict:
     entry = {
         "ts": round(now, 3),
         "time": dt.datetime.fromtimestamp(now, dt.UTC).isoformat(timespec="seconds"),
-        "dry_run": DRY_RUN,
+        "dry_run": is_dry_run(record.get("host", "")),
         "executor": EXECUTOR.name,
         **record,
     }
@@ -144,7 +171,7 @@ def handle(alert: Alert) -> dict:
 
     GUARD.record(host, decision.action)  # cooldown applies in DRY_RUN too
     operation = EXECUTOR.describe(decision.action, host)
-    if DRY_RUN:
+    if is_dry_run(host):
         ACTIONS.labels(decision.action, host, "dry_run").inc()
         return audit({**record, "outcome": "dry_run", "operation": operation})
 
@@ -188,6 +215,8 @@ def health() -> dict:
         "executor": EXECUTOR.name,
         "allowlist": sorted(ALLOWLIST),
         "known_hosts": sorted(KNOWN_HOSTS),
+        "force_dry_run_hosts": sorted(FORCE_DRY_RUN_HOSTS),
+        "live_hosts": sorted(LIVE_HOSTS),
     }
 
 

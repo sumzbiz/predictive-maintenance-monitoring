@@ -18,7 +18,7 @@ ignore = []
 "**/tests/**" = ["S101"]
 "notebooks/**" = ["S101", "E402", "E501"]  # E501: notebook code is embedded in strings
 # The chaos toolkit runs fixed docker / stress-ng commands (never shell=True) and uses /tmp
-# inside the target on purpose.
+# inside the CLIENS copy's API container on purpose.
 "chaos/**" = ["S603", "S607", "S108"]
 
 [tool.pytest.ini_options]
@@ -26,13 +26,11 @@ testpaths = ["tests"]
 addopts = "-q"
 # Service folders contain dashes, so put them on sys.path instead of installing them.
 pythonpath = [
-  "services/sample-app",
   "services/ml-service",
   "services/remediation-service",
   "services/control-room",
-  "services/loadgen",
   "chaos",
 ]
 
 [tool.coverage.run]
-source = ["sample_app", "ml_service", "remediation_service", "control_room", "loadgen", "chaos"]
+source = ["ml_service", "remediation_service", "control_room", "chaos"]

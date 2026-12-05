@@ -10,3 +10,6 @@ statsmodels==0.15.0
 joblib==1.6.0
 # MLflow client only (no server bits); same version as the MLflow server in docker-compose.
 mlflow-skinny==2.22.1
+# FastAPI 0.165's built-in telemetry calls opentelemetry-api's get_logger() with the 1.45 signature;
+# 1.46.0 changed it and every request failed with a TypeError (found 2026-12-05 on a rebuild).
+opentelemetry-api==1.45.2

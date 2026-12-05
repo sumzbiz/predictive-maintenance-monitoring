@@ -1,76 +1,65 @@
 # PMIMS – 5-minute live demo
 
-The demo runs **locally** (no cloud cost, no dependency on venue Wi-Fi except Slack).
-Prepare 15 minutes before; the fault ramps over ~6 minutes during the talk.
-
-## Easiest version: Mission Control (for any audience)
-
-One screen, no login, no terminal during the talk: <http://localhost:8090>.
-
-Before the talk: on a projector switch to **Day mode** (and **Large text** for a big room) in
-the top-right corner - the choice is remembered in that browser. **Show me around** gives a
-6-step guided tour; every "?" explains one element in a sentence.
-
-| Time | Do | Say |
-|---|---|---|
-| 0:00 | Point at the two status boards (SRV-1, SRV-2) | "Two servers run a web app. The big number is the AI's chance of failure in the next 30 minutes - both are NOMINAL." |
-| 0:30 | **Test console** → SRV-1 → **Fill the disk** | "I make a log file grow out of control, the way real disks fill up. Nothing is broken yet." |
-| 2:00 | The risk bar fills; the orange clock **Disk full in 09:12** counts down | "The AI recognises the pattern and the forecast says when the disk will be full." |
-| 3:00 | SRV-1 turns **CAUTION**; the mission log says **AI predicts a full disk ... (90 % sure)** | "That is the early warning: minutes before the failure. The team gets the same message in Slack." |
-| 3:30 | The log shows the **Auto-fix** line; the pipeline lights step 5; the incident shows T+ times | "The system picks a safe, pre-approved fix. In safe test mode it only writes down what it would do." |
-| 4:30 | Open the **Results** tab | "On real cloud servers it warned before 12 of 12 failures, 12 minutes early on average; old-style alarms went off only after the failure." |
-
-Tip: start the test 2-3 minutes before you begin talking if time is short - the warning needs
-the fault to build up for a few minutes, exactly like a real incident. **Stop test** removes
-the fault at any time. Test runs are kept out of the training data.
-
-## Engineer version (Grafana + terminal)
+The demo watches the **real CLIENS website** and breaks only its **copy on this PC**. Nothing
+the audience sees is simulated, and no real visitor is ever affected. Prepare 15 minutes before.
 
 ## Before the audience arrives (T − 15 min)
 
 ```bash
-make local-up && make local-status        # all checks pass (alert panels may show "--")
-curl -s localhost:8010/health             # models_loaded: true (production model from MLflow)
+make up                      # renews the 12 h AWS session, starts the copy and the stack
+make status                  # RESULT: ALL CHECKS PASSED
+curl -s localhost:8010/health   # models_loaded: true, model 20261202-020451 (v4)
 ```
 
-* Open Grafana <http://localhost:3000> → **PMIMS - Predictions & Remediation**, time range
-  "Last 30 minutes", host = target-1. Second tab: **Infrastructure Overview**.
-* Open Slack (the alerts channel) and <http://localhost:8020/actions> (remediation log).
-* Pre-flight: no alert firing, risk < 30 % on both hosts.
+* Both monitors should say **Normal**, risk below 30 %. If the copy was just started, give it ~10
+  minutes: its first minutes after a restart look unusual to the AI.
+* Open <http://localhost:8090> (Mission Control). On a projector: **Day mode** and **Large
+  text** (bottom right; remembered in that browser). **Show me around** is a 7-step tour.
+* Open Slack (the alerts channel). Optional: Grafana <http://localhost:3000> → **CLIENS website**.
 
-## The script (5 minutes)
+## The script (Mission Control, no terminal)
 
 | Time | Do | Say |
 |---|---|---|
-| 0:00 | Show the overview dashboard | "Two hosts, a web app with real traffic. Classic monitoring: CPU, memory, disk, errors, latency – all green." |
-| 0:30 | `make chaos SCENARIO=disk_fill TARGET=target-1 RAMP=6` | "I start a runaway log writer on target-1. It fills the disk gradually, like a real incident. Nothing is broken yet." |
-| 1:00 | Predictions dashboard: *Time to exhaustion* falls, *Failure risk* rises | "The ML service reads the last 35 minutes every 30 s. The forecast already says the disk will be full in ~N minutes; the classifier recognises the disk-fill pattern." |
-| 2:00 | Risk crosses 50 % → **FailurePredicted / ResourceExhaustionPredicted** fire; show the Slack message | "Two minutes above the threshold – four rule evaluations, so a single spike would not do this. The message has host, reason, confidence, predicted time and a suggested action." |
-| 2:30 | Remediation log panel / `/actions` | "The remediation service chose `clean_old_logs` from a fixed allowlist. It is in DRY_RUN, so it only logged the exact command. Cooldown prevents repeats." |
-| 3:30 | Disk reaches 95 % → **DiskFull** (reactive) fires; overview dashboard | "Only now does the classic alert fire – *after* the failure. Our prediction came minutes earlier: that is the lead time we measured, 13 min median over 8 local episodes." |
-| 4:15 | The chaos run stops itself; disk drops; alerts resolve (Slack "resolved") | "The fault is removed, the host recovers, everything is labelled and annotated in Grafana for retraining." |
-| 4:40 | Show `docs/RESULTS.md` table | "8 of 8 failures predicted vs 0 of 8 for thresholds locally; on real EC2 hosts 12 of 12, median 12 min ahead, and no false alert in 15.5 healthy hours. Honest limitations in the viva notes." |
+| 0:00 | Point at the two monitors: **LIVE** (CLIENS website) and **COPY** (CLIENS test copy) | "This works like a patient monitor in a hospital, but for websites. This is a real website on AWS, and an exact copy of it on this laptop, sized like the real server. The big number is the AI's chance that the site fails in the next 30 minutes; the lines are CPU, memory and disk over the last half hour." |
+| 0:30 | **Test console** → **Memory leak** → Start | "I make the copy's API leak memory, the way real services do. Tests only ever run on the copy: the live site cannot be selected." |
+| 2:00 | The copy's blue memory line climbs; the countdown "Memory full in …" appears at the bottom of its monitor | "The trend forecast already says when the memory will run out." |
+| 4:00 | COPY's alarm bar lights amber and it says **Warning**; the log says **AI predicts a memory leak … (NN % sure)** | "That is the early warning, minutes before the crash. The same message goes to Slack with the reason, confidence and a suggested action." |
+| 4:30 | **Auto-fix: restarted the API**; the incident shows T+ times and **Failure prevented** | "The system restarted the API, one of four pre-approved actions. The leak never reached the crash. When this exact leak ran without the fix, it crashed the API after 12 to 15 minutes." |
+| 5:00 | **Results** tab | "Over the tests, the AI warned before 6 of 6 build-up failures, about 11 minutes early. The classic threshold alarms never went off, and on the live site it raised one false alarm in 4.7 hours." |
+
+**Short on time?** Use **Website down** instead: the copy's web server stops after 1 minute,
+the "site down" alarm follows a minute later, and the automatic `restart_web` brings it back
+(about 3-4 minutes in all). Nothing can be predicted there (it is sudden); it shows detection
+and the automatic repair. **Stop test** removes any fault at once. Test runs are kept out of
+the training data.
+
+## Engineer version (Grafana + terminal)
+
+| Time | Do | Say |
+|---|---|---|
+| 0:00 | Grafana **CLIENS website**, host = all | "The live site and its copy: outside checks, API, requests by route, latency, memory per container - all from the site's own metrics, through one SSM tunnel, no port opened." |
+| 0:30 | `make e2e SCENARIO=memory_leak RAMP=10` | "A labelled failure test on the copy; the script watches every step and writes a report." |
+| 3:00 | **PMIMS - Predictions & Remediation**: risk, time to exhaustion, anomaly score | "The ML service reads the last 35 minutes every 30 s: a trend forecast, an anomaly score and a classifier trained on earlier tests." |
+| 4:00 | `FailurePredicted` in Alertmanager <http://localhost:9093>, the Slack message, `curl -s localhost:8020/actions` | "Two minutes above the threshold, so one spike cannot trigger it. The fix comes from a fixed table; every decision is audited." |
+| 5:00 | The e2e report: lead time, fix, outcome | "Every number in RESULTS.md comes from runs like this one." |
 
 ## If something goes wrong
 
-* **No ML predictions** → `curl localhost:8010/health`; if `models_loaded` is false: `make train`.
-* **Grafana shows no data after a laptop restart** → the WSL mount issue:
-  `docker compose --env-file .env -f docker-compose.local.yml up -d --force-recreate prometheus loki promtail alertmanager remediation-service`.
-* **Slack silent** → venue network / DNS; show the Alertmanager UI <http://localhost:9093> and the
-  remediation log instead – the decision path is identical.
-* **Fallback**: the exported incident panels `docs/img/e2e_local_disk_fill.png`,
-  `docs/img/e2e_aws_disk_fill.png`, `docs/img/e2e_aws_memory_leak.png` (real runs), the recorded
-  end-to-end reports in `data/e2e/` / `data/aws/e2e/` and the notebook
-  `notebooks/02_model_evaluation.ipynb` (lead-time chart).
+* **The LIVE board is grey** → the 12-hour session expired: `make creds`.
+* **Start is refused: "another test is still running"** → a `make e2e` or data generation is
+  using the copy; wait for it (one test at a time). Do not restart the Control Room during a
+  test: the test runs inside it.
+* **Nothing has data after the laptop slept** → `make up` (Docker Desktop restarted the containers
+  too early; RUNBOOK §4).
+* **No AI risk** → `curl localhost:8010/health`; `models_loaded: false` right after a start is
+  normal for a minute (it loads lazily).
+* **Slack silent** → venue network; show Alertmanager <http://localhost:9093> and the remediation
+  log instead: the decision path is the same.
+* **Fallback**: the recorded end-to-end reports `data/e2e/e2e_*_cliens-local_*.json` and
+  docs/CLIENS.md results section 6 (real runs with times).
 
-## Optional: show it live (not dry-run)
+## After the demo
 
-Set `DRY_RUN=false` in `.env`, `make local-up`, repeat the disk_fill demo: the remediation
-deletes the archived log files when the prediction fires and the **failure never happens** –
-the chaos run reports "failure condition NOT reached" (done on 2026-12-01, RESULTS §6; the
-Mission Control then shows "Auto-fix: LIVE" and "the auto-fix PREVENTED the failure"). Set it
-back to `true` afterwards.
-
-## After a cloud demo
-
-`make destroy` – billing runs while the AWS environment is up.
+Nothing to tear down for the demo itself. The live CLIENS site costs about $18-22/month while it
+runs; `make destroy` removes it (asks first).

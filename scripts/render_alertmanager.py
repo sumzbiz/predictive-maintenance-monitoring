@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the Alertmanager configuration from .env (used by `make local-up` and the deploy).
+"""Render the Alertmanager configuration from .env (used by `make up`).
 
 Why a generated file: Alertmanager cannot read environment variables, and the Slack webhook /
 Telegram bot token are secrets that must never be committed. This script writes
@@ -97,6 +97,11 @@ inhibit_rules:
   # the trend forecast (ResourceExhaustionPredicted) does not depend on training data.
   - source_matchers: ['alertname="ModelDriftDetected"']
     target_matchers: ['alertname="FailurePredicted"']
+    equal: [host]
+  # A host the models were never trained on (e.g. a newly added website): its classifier
+  # and anomaly score are not trusted at all until it is retrained with its data.
+  - source_matchers: ['alertname="ModelNotTrainedForHost"']
+    target_matchers: ['alertname=~"FailurePredicted|AnomalyDetected|ModelDriftDetected"']
     equal: [host]
 
 receivers:

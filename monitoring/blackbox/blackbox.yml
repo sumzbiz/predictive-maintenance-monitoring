@@ -1,0 +1,9 @@
+# Blackbox exporter: checks the CLIENS site from outside, the way a visitor reaches it.
+modules:
+  http_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      valid_status_codes: [200]       # the home page, and /api/health/ready only when everything is ready
+      preferred_ip_protocol: ip4

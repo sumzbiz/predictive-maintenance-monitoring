@@ -5,11 +5,13 @@ One row per (timestamp, host) every --step seconds, one column per pmims:* serie
 
   timestamp, time, host, cpu, memory, disk, oom_events, app_up, req_rate, error_ratio, latency_p95
 
-The labels are NOT mixed in here: they stay in data/labels/chaos_events.jsonl and the ML
+The labels are NOT mixed in here: they stay in data/labels/cliens_events.jsonl and the ML
 pipeline joins them (so the label definition, e.g. the prediction horizon, can change without
-re-exporting). By default the time range covers every labelled episode plus some margin.
+re-exporting). By default the time range covers every labelled episode plus some margin, and
+only the CLIENS hosts are exported (--hosts).
 
   python3 chaos/export_dataset.py                       # range from the labels file
+  python3 chaos/export_dataset.py --since-days 7        # the last week (make retrain)
   python3 chaos/export_dataset.py --start 2026-11-24T10:00:00Z --end 2026-11-24T13:00:00Z
 
 Standard library only.
@@ -27,7 +29,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-UTC = dt.timezone.utc  # noqa: UP017 - dt.UTC needs Python 3.11; AWS hosts have 3.9
+UTC = dt.UTC
 
 REPO = Path(__file__).resolve().parent.parent
 FEATURES = {
@@ -77,15 +79,21 @@ def query_range(prom: str, expr: str, start: float, end: float, step: int) -> li
     return body["data"]["result"]
 
 
-def collect(prom: str, start: float, end: float, step: int, fetch=query_range) -> dict:
-    """{(timestamp, host): {feature: value}} for every feature, fetched in chunks."""
+def collect(
+    prom: str, start: float, end: float, step: int, fetch=query_range, hosts: str = ".+"
+) -> dict:
+    """{(timestamp, host): {feature: value}} for every feature, fetched in chunks.
+
+    `hosts` is a regex on the host label: older series of hosts that no longer exist (the
+    former lab, still in Prometheus until its retention drops them) are not exported."""
     start = start - start % step  # align so every series shares the same timestamps
     rows: dict[tuple[int, str], dict[str, float]] = {}
     chunk_start = start
     while chunk_start <= end:
         chunk_end = min(chunk_start + CHUNK_S, end)
         for column, expr in FEATURES.items():
-            for series in fetch(prom, expr, chunk_start, chunk_end, step):
+            selected = f'{expr}{{host=~"{hosts}"}}'
+            for series in fetch(prom, selected, chunk_start, chunk_end, step):
                 host = series["metric"].get("host", "unknown")
                 for ts, value in series["values"]:
                     rows.setdefault((int(float(ts)), host), {})[column] = float(value)
@@ -117,12 +125,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start", help="epoch or ISO-8601; default: from the labels file")
     parser.add_argument("--end", help="epoch or ISO-8601; default: from the labels file")
     parser.add_argument("--step", type=int, default=15, help="seconds (= scrape interval)")
-    parser.add_argument("--env", default="local")
-    parser.add_argument("--labels", type=Path, default=REPO / "data/labels/chaos_events.jsonl")
-    parser.add_argument("--out", type=Path, help="default: data/raw/metrics_<env>_<start>.csv")
+    parser.add_argument("--since-days", type=float, help="export the last N days (ignores labels)")
+    parser.add_argument("--hosts", default="cliens|cliens-local", help="regex on the host label")
+    parser.add_argument("--env", default="cliens")
+    parser.add_argument("--labels", type=Path, default=REPO / "data/labels/cliens_events.jsonl")
+    parser.add_argument(
+        "--out", type=Path, help="default: data/cliens/raw/metrics_<env>_<start>.csv"
+    )
     args = parser.parse_args(argv)
 
-    if args.start and args.end:
+    if args.since_days:
+        end = time.time()
+        start = end - args.since_days * 86400
+    elif args.start and args.end:
         start, end = parse_time(args.start), parse_time(args.end)
     else:
         found = label_range(args.labels)
@@ -131,9 +146,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         start, end = found
     stamp = dt.datetime.fromtimestamp(start, UTC).strftime("%Y%m%dT%H%M")
-    out = args.out or REPO / "data" / "raw" / f"metrics_{args.env}_{stamp}.csv"
+    out = args.out or REPO / "data" / "cliens" / "raw" / f"metrics_{args.env}_{stamp}.csv"
 
-    rows = collect(args.prometheus.rstrip("/"), start, end, args.step)
+    rows = collect(args.prometheus.rstrip("/"), start, end, args.step, hosts=args.hosts)
     if not rows:
         # e.g. a fresh Prometheus, or retention already dropped the range: keep what we have.
         print("Prometheus returned no rows for this range - nothing written.", file=sys.stderr)

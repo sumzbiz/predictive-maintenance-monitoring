@@ -5,37 +5,51 @@
 
 const STATE_EVERY_MS = 3000;
 const HISTORY_EVERY_MS = 15000;
-const SEGMENTS = 20;
-const STATUS_WORDS = { healthy: "Nominal", at_risk: "Caution", failing: "Failure", unknown: "No data" };
-const SCENARIO_ICONS = { disk_fill: "💾", memory_leak: "🧠", cpu_spike: "🔥", service_crash: "💥" };
+const STATUS_WORDS = { healthy: "Normal", at_risk: "Warning", failing: "Down", unknown: "No data" };
+// Each test is drawn as the waveform it causes (44 x 26 box): a leak climbs in steps, an
+// overload pins the line at the top, a crash drops to the floor, an outage just stops.
+const SCENARIO_WAVES = {
+  memory_leak: { color: "var(--ch-memory)", d: "M1 22H8V19H15V16H22V12H29V9H36V5H43" },
+  cpu_spike: { color: "var(--ch-cpu)", d: "M1 19L4 16L7 20L10 15L13 4L17 6L21 3L25 5L29 3L33 5L37 3L43 4" },
+  service_crash: { color: "var(--alarm)", d: "M1 12L4 9L7 14L10 10L13 13L16 9L19 12L20 23H43" },
+  web_down: { color: "var(--caution)", d: "M1 12L4 9L7 14L10 10L13 13L16 9L19 12L21 11" },
+};
+const CHANNELS = ["risk", "cpu", "memory", "disk"];
+const WINDOW_S = 1800; // the monitors show the last 30 minutes
 const SCENARIO_WHAT = {
-  disk_fill: "A runaway log fills the disk",
-  memory_leak: "The app never gives memory back",
-  cpu_spike: "A heavy job maxes the processor",
-  service_crash: "The app degrades, then stops",
+  memory_leak: "The API never gives memory back",
+  cpu_spike: "A heavy job maxes both processors",
+  service_crash: "The API stops, suddenly",
+  web_down: "The web server stops; the API keeps running",
 };
 const OUTCOME_WORDS = {
   prevented: "Failure prevented",
   failed_warned: "Failed, warned in advance",
+  failed_fixed: "Sudden failure, auto-repaired",
   failed: "Failed, no warning",
   no_failure: "No failure",
   running: "In progress",
   unknown: "Record incomplete",
 };
 const PROBLEM_WORDS = {
-  disk_fill: "Disk filling up", memory_leak: "Memory leak", cpu_spike: "CPU overload", service_crash: "App crash",
+  disk_fill: "Disk filling up", memory_leak: "Memory leak", cpu_spike: "CPU overload",
+  service_crash: "API crash", web_down: "Website down",
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const boards = new Map(); // host id -> article element
+const latest = new Map(); // host id -> the newest host state (for the "now" dots)
 const countdowns = new Map(); // host id -> {deadline (ms), el}
 let history = {};
 let seenEvents = new Set();
-let selectedTarget = "target-1";
+let suddenScenarios = new Set();
+let selectedTarget = "cliens-local"; // the only target the server accepts
 
-const hostName = (id) => (id === "target-1" ? "Server 1" : id === "target-2" ? "Server 2" : id);
-const hostCode = (id) => (id === "target-1" ? "SRV-1" : id === "target-2" ? "SRV-2" : id.toUpperCase());
-function pct(v) { return v == null ? "--" : String(Math.round(v * 100)).padStart(2, "0"); }
+const HOST_NAMES = { cliens: "CLIENS website", "cliens-local": "CLIENS test copy" };
+const HOST_CODES = { cliens: "LIVE", "cliens-local": "COPY" };
+const hostName = (id) => HOST_NAMES[id] || id;
+const hostCode = (id) => HOST_CODES[id] || id.toUpperCase();
+function pct(v) { return v == null ? "--" : String(Math.round(v * 100)); }
 function clock(ts, opts = {}) {
   return new Date(ts * 1000).toLocaleTimeString([], {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", ...opts,
@@ -69,10 +83,10 @@ function boardFor(host) {
   node.dataset.host = host.id;
   $(".srv__id", node).textContent = hostCode(host.id);
   $(".srv__name", node).textContent = host.name;
-  const seg = $(".seg", node);
-  for (let i = 0; i < SEGMENTS; i++) seg.append(document.createElement("i"));
-  $("#log").before(node);
+  $("#pipeline").before(node); // monitors first in reading order
   boards.set(host.id, node);
+  node.style.gridArea = `s${boards.size}`; // s1, s2, s3 in the order the hosts arrive
+  $("#panel-live").classList.toggle("live-grid--3", boards.size >= 3);
   return node;
 }
 
@@ -82,25 +96,29 @@ function renderBoard(h) {
   $(".pill__word", el).textContent = STATUS_WORDS[h.status] || h.status;
   $(".srv__reason", el).textContent = h.reason;
 
-  const risk = h.risk == null ? 0 : Math.max(0, Math.min(1, h.risk));
-  $(".risk__num", el).textContent = pct(h.risk);
-  $(".risk", el).setAttribute("aria-label", `${pct(h.risk)} percent chance of failure in the next 30 minutes`);
-  const lit = Math.round(risk * SEGMENTS);
-  [...$(".seg", el).children].forEach((s, i) => s.classList.toggle("on", i < lit));
+  // A host the AI never learnt (e.g. a newly added website): its risk is not trusted yet,
+  // so it is not shown - the same alerts are held back by Alertmanager.
+  const learning = h.trained === false;
+  el.classList.toggle("srv--learning", learning);
+  $(".risk__num", el).textContent = learning ? "--" : pct(h.risk);
+  $(".risk", el).setAttribute("aria-label", learning
+    ? "No risk shown: the AI is still learning this site"
+    : `${pct(h.risk)} percent chance of failure in the next 30 minutes`);
 
-  // forecast clock: the soonest resource to run out (disk or memory), if within a day
+  // forecast: the soonest resource to run out (disk or memory), if within a day
   const options = [["Disk", h.tte_disk_min], ["Memory", h.tte_memory_min]].filter(([, m]) => m != null);
   options.sort((a, b) => a[1] - b[1]);
   const value = $(".clock__value", el);
-  value.className = "readout__value clock__value";
+  value.className = "clock__value";
   countdowns.delete(h.id);
   if (h.status === "failing") {
-    $(".clock__label", el).textContent = "Right now";
+    $(".clock__label", el).textContent = "Right now:";
     value.classList.add("clock__value--fail");
     value.textContent = h.reason;
   } else if (options.length && options[0][1] < 60) {
     const [what, min] = options[0];
     $(".clock__label", el).textContent = `${what} full in`;
+    value.classList.add("clock__value--soon");
     countdowns.set(h.id, { deadline: Date.now() + min * 60000, el: value });
     value.textContent = mmss(min * 60);
   } else if (options.length) {
@@ -108,14 +126,14 @@ function renderBoard(h) {
     $(".clock__label", el).textContent = `${what} full in`;
     value.textContent = min < 90 ? `${Math.round(min)} min` : `${(min / 60).toFixed(1)} h`;
   } else {
-    $(".clock__label", el).textContent = "Forecast";
+    $(".clock__label", el).textContent = "Forecast:";
     value.classList.add("clock__value--calm");
-    value.textContent = "Nothing is running out";
+    value.textContent = "nothing is running out";
   }
 
   const likely = $(".likely", el);
   likely.replaceChildren();
-  if (h.likely_text && (h.risk || 0) >= 0.3) {
+  if (!learning && h.likely_text && (h.risk || 0) >= 0.3) {
     likely.append("Most likely problem: ");
     const b = document.createElement("strong");
     b.textContent = h.likely_text;
@@ -123,12 +141,11 @@ function renderBoard(h) {
   }
 
   for (const key of ["cpu", "memory", "disk"]) {
-    const row = el.querySelector(`.tm[data-key="${key}"]`);
+    const row = el.querySelector(`.ch[data-ch="${key}"]`);
     const v = h[key];
-    $(".tm__bar span", row).style.width = `${v == null ? 0 : Math.min(100, v * 100)}%`;
-    $(".tm__val", row).textContent = v == null ? "--" : `${Math.round(v * 100)}%`;
-    row.classList.toggle("tm--high", v != null && v >= 0.8 && v < 0.95);
-    row.classList.toggle("tm--critical", v != null && v >= 0.95);
+    $(".ch__num", row).textContent = v == null ? "--" : String(Math.round(v * 100));
+    row.classList.toggle("ch--high", v != null && v >= 0.8 && v < 0.95);
+    row.classList.toggle("ch--critical", v != null && v >= 0.95);
   }
 
   const chip = $(".fixchip", el);
@@ -143,24 +160,44 @@ function renderBoard(h) {
   }
 
   const app = h.app_up === 1
-    ? `App answering ${h.req_rate != null ? h.req_rate.toFixed(1) : "?"} requests/s.`
-    : "App not answering.";
-  const fits = h.drift == null ? "" : (h.drift > 4
-    ? " The AI was not trained for this server's data: its warnings are paused here."
-    : " Data matches what the AI learnt.");
-  $(".srv__foot", el).textContent = app + fits;
-  $(".srv__foot", el).classList.toggle("srv__foot--warn", h.drift != null && h.drift > 4);
-  renderTrace(el, h.id);
+    ? `API answering, ${h.req_rate != null ? h.req_rate.toFixed(1) : "?"} requests/s`
+    : "API not answering";
+  // A host still being learnt already says so in its reason line; no second warning here.
+  const untrained = !learning && h.drift != null && h.drift > 4;
+  $(".srv__app", el).textContent = untrained
+    ? `${app}. The AI was not trained for this site's data: its warnings are paused here.`
+    : app;
+  $(".srv__app", el).classList.toggle("srv__app--warn", untrained);
+  latest.set(h.id, h);
+  renderTraces(el, h.id);
 }
 
-function renderTrace(el, hostId) {
-  const series = (history.risk || {})[hostId];
-  const line = $(".trace__line", el);
-  if (!series || series.length < 2) { line.setAttribute("points", ""); return; }
-  const t0 = series[0][0];
-  const t1 = series[series.length - 1][0];
-  const points = series.map(([t, v]) => `${((t - t0) / (t1 - t0 || 1)) * 300},${60 - v * 60}`);
-  line.setAttribute("points", points.join(" "));
+// The four waveforms of one monitor: the last 30 minutes, newest at the right edge.
+function renderTraces(el, hostId) {
+  const h = latest.get(hostId) || {};
+  const series = Object.fromEntries(CHANNELS.map((k) => [k, (history[k] || {})[hostId] || []]));
+  const t1 = Math.max(Date.now() / 1000 - 60, ...CHANNELS.map((k) => (series[k].length ? series[k].at(-1)[0] : 0)));
+  const t0 = t1 - WINDOW_S;
+  const learning = h.trained === false;
+  for (const key of CHANNELS) {
+    const row = el.querySelector(`.ch[data-ch="${key}"]`);
+    const pts = series[key]
+      .filter(([t]) => t >= t0)
+      .map(([t, v]) => [((t - t0) / WINDOW_S) * 300, 100 - Math.max(0, Math.min(1, v)) * 100]);
+    const shown = key === "risk" && learning ? [] : pts;
+    $(".ch__line", row).setAttribute("points", shown.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+    const area = $(".ch__area", row);
+    if (area) {
+      area.setAttribute("d", shown.length > 1
+        ? `M${shown[0][0].toFixed(1)},100 ${shown.map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(" ")} L${shown.at(-1)[0].toFixed(1)},100Z`
+        : "");
+    }
+    // the live value as a glowing dot on the right edge (like the newest beat on a monitor)
+    const now = $(".ch__now", row);
+    const v = key === "risk" && learning ? null : h[key];
+    if (v == null) now.removeAttribute("style");
+    else now.style.top = `${(1 - Math.max(0, Math.min(1, v))) * 100}%`;
+  }
 }
 
 function tickCountdowns() {
@@ -176,11 +213,19 @@ function renderHeader(s) {
   const mode = $("#chip-mode");
   mode.classList.toggle("chip--live", s.remediation.reachable && !s.remediation.dry_run);
   if (!s.remediation.reachable) mode.textContent = "Auto-fix: offline";
-  else if (s.remediation.dry_run) {
+  else if (s.remediation.dry_run && (s.remediation.live_hosts || []).length) {
+    // Safe test mode by default; owner-approved hosts (CLIENS_LIVE_HOSTS in .env) get real fixes.
+    // the fix service lists the sites by name: show their short codes (LIVE + COPY)
+    const idOf = (name) => Object.keys(HOST_NAMES).find((id) => HOST_NAMES[id] === name) || name;
+    const live = s.remediation.live_hosts.map((n) => hostCode(idOf(n))).join(" + ");
+    mode.classList.add("chip--live");
+    mode.textContent = `Auto-fix live on ${live}`;
+    mode.title = `Real, pre-approved fixes for ${live}; everything else only writes down what it would do.`;
+  } else if (s.remediation.dry_run) {
     mode.textContent = "Auto-fix: safe test mode";
     mode.title = "The auto-fix only writes down what it would do; nothing is changed.";
   } else {
-    mode.textContent = "Auto-fix: LIVE";
+    mode.textContent = "Auto-fix live";
     mode.title = "The auto-fix really applies its pre-approved fixes.";
   }
 }
@@ -215,12 +260,9 @@ function renderEvents(events) {
     const time = document.createElement("span");
     time.className = "event__time";
     time.textContent = clock(e.ts);
-    const icon = document.createElement("span");
-    icon.setAttribute("aria-hidden", "true");
-    icon.textContent = e.icon;
     const text = document.createElement("span");
     text.textContent = e.text;
-    li.append(time, icon, text);
+    li.append(time, text);
     list.append(li);
   }
 }
@@ -356,11 +398,9 @@ async function refreshModel(version, source) {
 
 // ---------- measured results ----------
 function renderResults(r) {
-  $("#results-lead").textContent =
-    `On real cloud servers the AI warned before all ${r.headline.predicted.split("/")[1].trim()} failures, ` +
-    `a median ${r.headline.lead_min} minutes early. ${r.headline.classic_text}.`;
+  $("#results-lead").textContent = r.headline.sentence;
   const rows = $("#lead-rows");
-  const maxBefore = Math.max(...r.lead_by_failure.rows.map((x) => x.ai_min));
+  const maxBefore = Math.max(1, ...r.lead_by_failure.rows.map((x) => x.ai_min || 0));
   const maxAfter = Math.max(1, ...r.lead_by_failure.rows.map((x) => Math.abs(x.classic_min || 0)));
   for (const row of r.lead_by_failure.rows) {
     const div = document.createElement("div");
@@ -372,10 +412,10 @@ function renderResults(r) {
     before.className = "lead-row__before";
     const aiLabel = document.createElement("span");
     aiLabel.className = "bar__label";
-    aiLabel.textContent = `${row.ai_min} min early`;
+    aiLabel.textContent = row.ai_min == null ? row.ai_note : `${row.ai_min} min early`;
     const aiBar = document.createElement("span");
     aiBar.className = "bar bar--ai";
-    aiBar.style.width = `${(row.ai_min / maxBefore) * 72}%`;
+    aiBar.style.width = `${((row.ai_min || 0) / maxBefore) * 72}%`;
     before.append(aiLabel, aiBar);
     const line = document.createElement("span");
     line.className = "lead-row__line";
@@ -421,8 +461,14 @@ function renderDemo(demo) {
   for (const b of document.querySelectorAll(".scenario")) b.disabled = running || !demo.enabled;
   if (running) {
     const minutes = Math.floor(demo.elapsed_s / 60);
-    $("#running-text").textContent =
-      `TEST RUNNING: ${demo.title.toLowerCase()} on ${hostName(demo.target)}, minute ${minutes} of ${demo.ramp_minutes}`;
+    const what = `Test running: ${demo.title.toLowerCase()} on the ${hostName(demo.target)}`;
+    const hitsIn = demo.ramp_minutes * 60 - demo.elapsed_s;
+    $("#running-text").textContent = !demo.sudden
+      ? `${what}, minute ${minutes} of ${demo.ramp_minutes}`
+      : hitsIn > 0 ? `${what}: it happens in ${mmss(hitsIn)}` : `${what}: it is down now (minute ${minutes})`;
+    $("#running-hint").textContent = demo.sudden
+      ? "Nothing builds up before a sudden failure: watch the alarm and the automatic repair."
+      : "Watch the test copy's monitor: its risk line should climb within a few minutes.";
     const p = Math.round((demo.progress || 0) * 100);
     $("#progress-bar").style.width = `${p}%`;
     $("#progress").setAttribute("aria-valuenow", String(p));
@@ -450,21 +496,31 @@ function buildDemoControls(opts) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "scenario";
-    const icon = document.createElement("span");
-    icon.className = "scenario__icon";
+    const wave = SCENARIO_WAVES[id] || { color: "var(--muted)", d: "M1 13H43" };
+    b.style.setProperty("--sc", wave.color);
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("class", "scenario__icon");
+    icon.setAttribute("viewBox", "0 0 44 26");
     icon.setAttribute("aria-hidden", "true");
-    icon.textContent = SCENARIO_ICONS[id] || "🧪";
+    for (const [cls, d] of [["base", "M1 23H43"], ["", wave.d]]) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      if (cls) path.setAttribute("class", cls);
+      path.setAttribute("d", d);
+      icon.append(path);
+    }
     const name = document.createElement("span");
     name.className = "scenario__name";
     name.textContent = title;
     const what = document.createElement("span");
     what.className = "scenario__what";
     what.textContent = SCENARIO_WHAT[id] || "";
+    b.title = SCENARIO_WHAT[id] || title; // also shown when the layout hides the description
     b.append(icon, name, what);
     b.addEventListener("click", () => startDemo(id));
     box.append(b);
   }
-  if (!opts.enabled) $("#demo-notice").textContent = "Tests are switched off here. They only run in the local lab.";
+  if (!opts.enabled) $("#demo-notice").textContent = "Tests are switched off here.";
+  suddenScenarios = new Set(opts.sudden || []);
 }
 
 async function startDemo(scenario) {
@@ -474,7 +530,9 @@ async function startDemo(scenario) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scenario, target: selectedTarget }),
     });
-    toast(`Test started on ${hostName(selectedTarget)}. The AI should react within a few minutes.`);
+    toast(suddenScenarios.has(scenario)
+      ? `Test started on ${hostName(selectedTarget)}: it fails suddenly in 1 minute - watch the auto-fix.`
+      : `Test started on ${hostName(selectedTarget)}. The AI should react within a few minutes.`);
     refreshState();
   } catch (err) {
     toast(`Could not start the test: ${err.message}`, "error");
@@ -536,7 +594,7 @@ function syncDisplayControls() {
   const day = root.dataset.theme === "day";
   $("#theme-toggle").setAttribute("aria-pressed", String(day));
   $("#theme-label").textContent = day ? "Night mode" : "Day mode";
-  $("#theme-toggle").title = day ? "Switch to the dark mission-control look" : "Switch to the light look (better on projectors)";
+  $("#theme-toggle").title = day ? "Switch to the dark monitor screens" : "Switch to the printed ECG-paper look (better on projectors)";
   $("#size-toggle").setAttribute("aria-pressed", String(root.dataset.size === "large"));
 }
 function setupDisplay() {
@@ -617,18 +675,20 @@ function setupTips() {
 
 // ---------- guided tour ----------
 const TOUR = [
-  { tab: "live", target: "#srv-target-1", title: "A server status board",
-    text: "Each server has a board. The big number is the AI's chance that this server fails in the next 30 minutes. NOMINAL means fine, CAUTION means a warning, FAILURE means it has failed. The orange clock counts down to a full disk or memory." },
+  { tab: "live", target: "#srv-cliens", title: "The live website",
+    text: "The real CLIENS website on AWS, shown like a patient monitor. The big number is the AI's chance that it fails in the next 30 minutes; the lines under it are CPU, memory and disk over the last half hour. The bar on top lights amber for a warning and flashes red when the site is down. It is only watched, never tested." },
+  { tab: "live", target: "#srv-cliens-local", title: "The test copy",
+    text: "A production copy of the same site on this PC, sized like the real server. Every failure test runs here, so the live site is never put at risk." },
   { tab: "live", target: "#pipeline", title: "The pipeline",
-    text: "How the system works in five steps, from measuring to fixing. The orange step shows where the system is right now." },
+    text: "How the system works in five steps, from measuring to fixing. The lit step shows where the system is right now." },
   { tab: "live", target: "#log", title: "The mission log",
     text: "Every warning and every fix, written as a sentence the moment it happens." },
   { tab: "live", target: "#incident", title: "The latest incident",
     text: "What happened, with T+ times since the problem began: when the AI warned, when the fix ran, how it ended. The red note says what an old-style alarm would have done." },
   { tab: "live", target: "#console", title: "Try it yourself",
-    text: "Pick a server and a problem. It builds up slowly, like a real incident, and the AI should warn within a few minutes. Stop removes it at any time." },
+    text: "Pick a problem for the test copy. A leak or an overload builds up slowly and the AI should warn within a few minutes; a crash or an outage happens suddenly and the auto-fix repairs it. Stop removes it at any time." },
   { tab: "results", target: "#panel-results .panel", title: "The measured results",
-    text: "On real cloud servers the AI warned before 12 of 12 failures, about 12 minutes early. Old-style alarms only went off after the failure." },
+    text: "Measured on the CLIENS test copy and the live site: how early the AI warned, what the auto-fix did, and how quiet it stays on the real site." },
 ];
 const tour = { open: false, index: 0, returnFocus: null };
 
@@ -667,7 +727,7 @@ function showTourStep(i) {
   tour.index = i;
   const step = TOUR[i];
   showTab(step.tab);
-  $("#tour-step").textContent = `STEP ${i + 1} / ${TOUR.length}`;
+  $("#tour-step").textContent = `Step ${i + 1} of ${TOUR.length}`;
   $("#tour-title").textContent = step.title;
   $("#tour-text").textContent = step.text;
   $("#tour-back").disabled = i === 0;
@@ -742,7 +802,7 @@ async function refreshState() {
 async function refreshHistory() {
   try {
     history = await getJSON("/api/history");
-    for (const [id, el] of boards) renderTrace(el, id);
+    for (const [id, el] of boards) renderTraces(el, id);
   } catch (_) { /* keep the old trace */ }
 }
 

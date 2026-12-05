@@ -18,11 +18,13 @@ def test_prediction_metrics_are_declared():
     main.ANOMALY_SCORE.labels(host="t").set(0.1)
     main.FAILURE_PROBABILITY.labels(host="t", failure_type="disk_fill").set(0.2)
     main.TIME_TO_EXHAUSTION.labels(host="t", resource="disk").set(3)
+    main.HOST_TRAINED.labels(host="t").set(1)
     body = TestClient(main.app).get("/metrics").text
     for name in (
         "pmims_anomaly_score",
         "pmims_failure_probability",
         "pmims_time_to_exhaustion_hours",
+        "pmims_ml_host_trained",
     ):
         assert name in body
 
@@ -72,3 +74,20 @@ def test_cycle_fetches_history_and_publishes_forecasts(monkeypatch):
     body = TestClient(main.app).get("/metrics").text
     assert 'pmims_time_to_exhaustion_hours{host="h1",resource="disk"}' in body
     assert TestClient(main.app).get("/predictions").json()["h1"]["timestamp"] == now
+
+
+def test_a_host_without_fresh_data_is_withdrawn_from_metrics():
+    """Its old values must not linger on /metrics, or alerts would keep firing on them."""
+    r = {
+        "time_to_exhaustion_hours": {"disk": 5.0, "memory": 168.0},
+        "failure_probability": {"memory_leak": 0.7, "any": 0.7},
+        "anomaly_score": 0.2,
+        "trained_on_host": True,
+        "drift": {"by_signal": {"cpu": 1.5}},
+    }
+    main.publish({"gone": r, "kept": r})
+    assert 'host="gone"' in TestClient(main.app).get("/metrics").text
+    main.publish({"kept": r})
+    body = TestClient(main.app).get("/metrics").text
+    assert 'host="gone"' not in body
+    assert 'pmims_failure_probability{failure_type="memory_leak",host="kept"} 0.7' in body

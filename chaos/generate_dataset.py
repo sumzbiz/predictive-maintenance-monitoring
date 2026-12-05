@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Generate a labelled training dataset: hours of normal traffic + repeated chaos episodes.
+"""Generate a labelled training dataset on the CLIENS copy: normal running + repeated failure tests.
 
-Both targets run their own schedule in parallel (one thread each), with a different scenario
-order, so at any moment the dataset usually contains one stressed and one normal host.
+The copy (host cliens-local) runs one schedule; with --targets several hosts would run in
+parallel (one thread each, different scenario order), but the copy is the only allowed target.
 Each schedule step is:
 
     normal period (random 8-14 min)  ->  chaos episode (ramp random 12-20 min, hold, recovery)
 
 Randomised ramp lengths matter: if every leak took exactly 15 minutes, a model could learn
 "the clock" instead of the shape of the signals. Every scenario runs at least once per target
-before any repeats. When the schedule is done, the metrics are exported to data/raw/ with
-export_dataset.py.
+before any repeats. When the schedule is done, the metrics are exported to data/cliens/raw/
+with export_dataset.py.
 
   python3 chaos/generate_dataset.py --hours 3          # ~3 h, then export
   python3 chaos/generate_dataset.py --dry-run          # only print the schedule
@@ -49,7 +49,11 @@ class Step:
 
 
 def build_schedule(
-    targets: list[str], hours: float, seed: int, first: list[str] | None = None
+    targets: list[str],
+    hours: float,
+    seed: int,
+    first: list[str] | None = None,
+    scenarios: list[str] | None = None,
 ) -> dict[str, list[Step]]:
     """Per target: scenario steps until the time budget is used up.
 
@@ -57,7 +61,7 @@ def build_schedule(
     the dataset), so they are covered even if the run is interrupted.
     """
     rng = random.Random(seed)  # noqa: S311 - reproducible schedule, not crypto
-    names = list(chaos.SCENARIO_NAMES)
+    names = [n for n in (scenarios or chaos.SCENARIO_NAMES) if n in chaos.SCENARIO_NAMES]
     first = [n for n in (first or []) if n in names]
     schedule: dict[str, list[Step]] = {}
     for i, target in enumerate(targets):
@@ -106,6 +110,11 @@ def run_target(
         chaos.log(f"[{step.target}] normal period {step.gap_min} min")
         if stop_event.wait(step.gap_min * 60):
             return
+        # A test started elsewhere (e.g. the Control Room) during the normal period: wait for it.
+        while busy := chaos.running_test(step.target, labels.path.parent):
+            chaos.log(f"[{step.target}] waiting: another test is running ({busy})")
+            if stop_event.wait(60):
+                return
         ep = chaos.run_episode(
             chaos.SCENARIOS[step.scenario],
             step.target,
@@ -125,13 +134,17 @@ def run_target(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate a labelled chaos dataset.")
     parser.add_argument("--hours", type=float, default=3.0)
-    parser.add_argument("--targets", default="target-1,target-2")
+    parser.add_argument("--targets", default=chaos.COPY_HOST)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--env", default="local", choices=["local", "aws"])
+    parser.add_argument("--env", default="cliens-local", choices=["cliens-local"])
+    parser.add_argument(
+        "--scenarios", default=",".join(chaos.SCENARIO_NAMES), help="comma list (default: all)"
+    )
+    parser.add_argument("--export-out", type=Path, help="CSV path for the final export")
     parser.add_argument("--prometheus", default="http://localhost:9090")
     parser.add_argument("--grafana", default="http://localhost:3000")
     parser.add_argument("--labels", type=Path, default=chaos.DEFAULT_LABELS)
-    parser.add_argument("--first", default="", help="scenarios to run first, e.g. disk_fill")
+    parser.add_argument("--first", default="", help="scenarios to run first, e.g. cpu_spike")
     parser.add_argument("--log-file", type=Path, help="also append all output to this file")
     parser.add_argument("--dry-run", action="store_true", help="print the schedule and exit")
     args = parser.parse_args(argv)
@@ -141,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
 
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
     first = [s.strip() for s in args.first.split(",") if s.strip()]
-    schedule = build_schedule(targets, args.hours, args.seed, first)
+    scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+    schedule = build_schedule(targets, args.hours, args.seed, first, scenarios)
     for target, steps in schedule.items():
         total = sum(s.minutes for s in steps)
         print(f"{target}: {len(steps)} episodes, ~{total:.0f} min")
@@ -161,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     threads = [
         threading.Thread(
             target=run_target,
-            # stagger the targets by 3 min so their episodes do not start together
+            # stagger several targets by 3 min so their episodes do not start together
             args=(steps, ex, prom, labels, stop_event, results, 3.0 * i, grafana),
             name=target,
         )
@@ -182,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     # No --start/--end: the exporter covers every episode in the labels file (earlier runs
     # included); gaps when nothing was running simply produce no rows.
     export_args = ["--prometheus", args.prometheus, "--env", args.env, "--labels", str(args.labels)]
+    if args.export_out:
+        export_args += ["--out", str(args.export_out)]
     return export_dataset.main(export_args)
 
 
