@@ -357,6 +357,37 @@ def test_api_serves_page_results_and_rejects_bad_demo(monkeypatch):
         assert bad.status_code == 409  # DEMO_ENABLED is not set in tests
 
 
+def test_3d_view_files_are_served_from_the_project(monkeypatch):
+    """The 3D view must work with no internet: the page maps "three" to the copy in
+    static/vendor, and every file the scene loads is served by the Control Room itself."""
+    import re
+
+    from control_room import main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "background_loop", _no_loop)
+    with TestClient(main.app) as client:
+        page = client.get("/").text
+        assert '"three": "/static/vendor/three/three.module.js"' in page
+        assert '"three/addons/": "/static/vendor/three/addons/"' in page
+        assert 'type="module" src="/static/scene3d.js' in page
+        assert 'type="module" src="/static/skymap.js' in page
+        scene = client.get("/static/scene3d.js").text + client.get("/static/skymap.js").text
+        for path in [
+            "/static/vendor/three/three.module.js",
+            "/static/vendor/three/three.core.js",  # imported by three.module.js
+            "/static/vendor/three/addons/controls/OrbitControls.js",
+            "/static/vendor/three/addons/postprocessing/UnrealBloomPass.js",
+            "/static/vendor/three/addons/postprocessing/Pass.js",  # imported by the passes
+            "/static/vendor/three/addons/shaders/LuminosityHighPassShader.js",
+            "/static/vendor/three/addons/objects/Reflector.js",
+            "/static/skymap.js",
+        ]:
+            assert client.get(path).status_code == 200, path
+        # no file is fetched from another website (the SVG namespace is a name, not a download)
+        assert not re.search(r"https?://", scene.replace("http://www.w3.org/2000/svg", ""))
+
+
 async def _no_loop():
     return None
 
