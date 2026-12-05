@@ -1,4 +1,9 @@
-/* PMIMS Control Room - BEDSIDE MONITOR theme.
+/* PMIMS Control Room - FAILURE FORECAST theme (2026-12-05; before it: a bedside monitor).
+   PMIMS is a weather service for websites: a failure is a storm and the AI is the radar that
+   sees it coming. Night: ocean-night blue with clear-sky cyan; amber is a storm warning, red is
+   a site down; the risk itself uses a weather radar's ramp (green -> yellow -> orange -> red).
+   Day: a printed forecast map. Big numbers are light and large, like a weather app.
+   The flat monitors below (the "3D view" off) keep the patient-monitor layout:
    PMIMS does for websites what a hospital's early-warning score does for patients: it spots
    deterioration before the collapse. So each site is shown as a patient monitor: a black
    screen in a graphite chassis, one fixed colour per channel (failure risk, CPU, memory, disk),
@@ -9,53 +14,53 @@
    Wide screens: everything live fits on one screen, without scrolling. */
 :root {
   /* chassis + screens */
-  --bg: #14181c;
-  --chassis: #1b2025;
-  --screen: #030506;
-  --edge: #2a3138;
-  --edge-hi: #3d4650;
-  --grid: rgb(120 200 170 / 7%);
-  --ink: #eef2f4;
-  --muted: #8b979f;
-  --dim: #5d6870;
-  /* channel colours, fixed like on a real monitor */
-  --ch-risk: #3df2a0;
-  --ch-cpu: #ffd84a;
-  --ch-memory: #52d6ff;
-  --ch-disk: #c79bff;
-  /* alarm states */
-  --nominal: #3df2a0;
-  --caution: #ffb224;
-  --alarm: #ff4559;
-  --info: #52d6ff;
-  --on-accent: #030506;
-  --veil: rgb(3 5 6 / 80%);
+  --bg: #081624;          /* ocean night */
+  --chassis: #0f2335;     /* slate-blue panels */
+  --screen: #06111c;
+  --edge: #1d3a52;
+  --edge-hi: #2f5674;
+  --grid: rgb(140 190 230 / 8%);
+  --ink: #eef4f8;
+  --muted: #8fa6b8;
+  --dim: #5b7386;
+  /* channel colours */
+  --ch-risk: #8fd8ff;     /* clear sky */
+  --ch-cpu: #ffd166;      /* sun */
+  --ch-memory: #5eead4;   /* sea */
+  --ch-disk: #c4a7ff;     /* dusk */
+  /* weather states */
+  --nominal: #8fd8ff;     /* clear */
+  --caution: #ffb347;     /* storm warning */
+  --alarm: #ff5468;       /* storm: down */
+  --info: #a5b8ff;
+  --on-accent: #06111c;
+  --veil: rgb(4 12 22 / 80%);
   --glow: 1;
   --font: "Bahnschrift", "D-DIN", "DIN Alternate", "Barlow", "Segoe UI", system-ui, sans-serif;
   --num: "Bahnschrift Condensed", "Bahnschrift SemiCondensed", "Bahnschrift", "Barlow Condensed", "Arial Narrow", sans-serif;
   color-scheme: dark;
 }
-/* Day: a monitor printout on ECG paper */
+/* Day: a printed forecast map */
 :root[data-theme="day"] {
-  --bg: #e7e3e1;
-  --chassis: #f1eeec;
-  --screen: #fff6f3;
-  --edge: #d6cdc9;
-  --edge-hi: #b5a8a3;
-  --grid: rgb(222 90 80 / 16%);
-  --ink: #1d1a19;
-  --muted: #5e5552;
-  --dim: #8d817d;
-  --ch-risk: #087a4e;
-  --ch-cpu: #8f6400;
-  --ch-memory: #075f8a;
-  --ch-disk: #7438a3;
-  --nominal: #087a4e;
-  --caution: #a35a00;
+  --bg: #e6eef4;          /* a printed forecast map */
+  --chassis: #f5f9fc;
+  --screen: #ffffff;
+  --edge: #cddbe6;
+  --edge-hi: #a6bccc;
+  --grid: rgb(30 90 150 / 10%);
+  --ink: #0d2233;
+  --muted: #4c6476;
+  --dim: #8299aa;
+  --ch-risk: #0b6fa8;
+  --ch-cpu: #976500;
+  --ch-memory: #057a66;
+  --ch-disk: #6a44b3;
+  --nominal: #0b6fa8;
+  --caution: #b05800;
   --alarm: #c8102e;
-  --info: #075f8a;
+  --info: #3550c4;
   --on-accent: #ffffff;
-  --veil: rgb(29 26 25 / 55%);
+  --veil: rgb(13 34 51 / 55%);
   --glow: 0;
   color-scheme: light;
 }
@@ -87,9 +92,12 @@ button { font: inherit; color: inherit; }
 }
 .brand { display: flex; align-items: center; gap: 11px; }
 .brand__mark {
-  width: 34px; height: 34px; padding: 5px; border-radius: 8px; background: var(--screen);
-  fill: none; stroke: var(--ch-risk); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+  width: 34px; height: 34px; padding: 3px; border-radius: 8px; background: var(--screen);
+  fill: none; stroke: color-mix(in srgb, var(--ch-risk) 45%, transparent); stroke-width: 1.5; stroke-linecap: round;
 }
+.brand__sweep { stroke: var(--ch-risk); stroke-width: 2.5; transform-origin: 16px 16px; animation: radar-sweep 7s linear infinite; }
+.brand__echo { fill: var(--caution); stroke: none; }
+@keyframes radar-sweep { to { rotate: 360deg; } }
 .brand__title { margin: 0; font-size: 1.12rem; font-weight: 700; line-height: 1.1; }
 .brand__title span { font-weight: 400; color: var(--muted); }
 .brand__tag { margin: 0; color: var(--muted); font-size: 0.78rem; }
@@ -191,9 +199,16 @@ main { padding: 12px 20px; }
   body.one-screen .live-grid--3 .scenario__what { display: none; }
   body.one-screen .other-tab { height: 100%; overflow-y: auto; }
 }
+/* very short screens (a laptop with a browser toolbar): the incident keeps its headline,
+   T+ timeline and first sentence; the comparison line is in the Results tab anyway */
+@media (min-width: 1200px) and (max-height: 680px) {
+  body.one-screen .incident__classic { display: none; }
+}
 @media (min-width: 1200px) and (max-height: 760px) {
   body.one-screen .console__intro { display: none; }
   body.one-screen .incident__meta { display: none; }
+  body.one-screen .pipeline { padding-block: 2px; }
+  body.one-screen .live-grid { gap: 8px; }
   /* large text on a short screen does not fit: let the page scroll instead of cutting it */
   :root[data-size="large"] body.one-screen main { overflow-y: auto; }
 }
@@ -323,7 +338,7 @@ main { padding: 12px 20px; }
   font-family: var(--num); font-stretch: 75%; font-weight: 600; white-space: nowrap; transition: color 400ms;
 }
 .ch__num { font-size: 2rem; }
-.risk__num { font-size: 3.6rem; font-weight: 700; }
+.risk__num { font-size: 3.8rem; font-weight: 300; font-family: var(--font); letter-spacing: -0.02em; }
 .ch__unit { font-size: 0.95rem; margin-left: 2px; opacity: 0.75; }
 .ch--risk .ch__unit { font-size: 1.3rem; }
 .srv--learning .ch--risk { --c: var(--dim); }
@@ -458,7 +473,7 @@ body.one-screen .events { max-height: none; }
 .lead-chart__src { margin-left: auto; }
 .figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin: 0 0 16px; }
 .figure { padding: 10px 16px; border-left: 2px solid var(--ch-risk); }
-.figure dt { font-family: var(--num); font-stretch: 75%; font-size: 2.4rem; font-weight: 700; line-height: 1.05; }
+.figure dt { font-family: var(--font); font-size: 2.6rem; font-weight: 300; line-height: 1.05; letter-spacing: -0.02em; }
 .figure dd { margin: 2px 0 0; color: var(--muted); font-size: 0.88rem; max-width: 30ch; }
 .tests { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .tests li { color: var(--muted); }
@@ -479,7 +494,7 @@ body.one-screen .events { max-height: none; }
 .brain__grid { display: grid; grid-template-columns: 1fr 1.3fr; gap: 30px; align-items: start; }
 .brain__facts { margin: 0; display: grid; gap: 12px; }
 .brain__facts div { display: grid; grid-template-columns: 170px 1fr; gap: 14px; align-items: baseline; }
-.brain__facts dt { font-family: var(--num); font-stretch: 75%; font-size: 1.7rem; white-space: nowrap; font-weight: 700; text-align: right; color: var(--ch-risk); }
+.brain__facts dt { font-family: var(--font); font-size: 1.9rem; white-space: nowrap; font-weight: 300; text-align: right; color: var(--ch-risk); letter-spacing: -0.02em; }
 .brain__facts dd { margin: 0; color: var(--muted); }
 .brain__signals { margin: 0; padding: 14px 16px; background: var(--screen); border-radius: 10px; }
 .brain__signals figcaption { color: var(--muted); margin-bottom: 10px; }
@@ -528,6 +543,300 @@ body.one-screen .events { max-height: none; }
 .tour__nav button:disabled { opacity: 0.35; cursor: default; }
 .tour__nav .tour__next { background: var(--ch-risk); border-color: var(--ch-risk); color: var(--on-accent); font-weight: 700; }
 
+/* ---------- the forecast map (scene3d.js) ----------
+   The live view's hero: a 3D island at night with a city per site, clouds that build with the
+   failure risk and the AI as a radar. It takes the place of the two flat monitors (grid rows
+   1-2, columns 1-2). It shows only when WebGL started (data-scene="ready") and the 3D view is
+   on; otherwise the flat monitors are shown as before. */
+.scene { display: none; }
+:root[data-scene="ready"][data-view="3d"] .scene {
+  display: block; position: relative; overflow: hidden; min-height: 380px;
+  grid-column: 1 / 3; grid-row: 1 / 3;
+  border: 1px solid var(--edge); border-radius: 14px; background: #061220;
+  container-type: inline-size;
+}
+:root[data-scene="ready"][data-view="3d"] .live-grid--3 .scene { grid-column: 1 / 4; }
+:root[data-scene="ready"][data-view="3d"] .srv { display: none; }
+.scene__canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.scene__canvas:active { cursor: grabbing; }
+.scene::after { /* the map fades into the night at the edges */
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 95% at 50% 50%, transparent 60%, rgb(4 12 22 / 60%) 100%);
+}
+.scene__labels { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.scene__leaders { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.scene__leaders polyline { fill: none; stroke: rgb(238 244 248 / 45%); stroke-width: 1; }
+.scene__leaders circle { fill: #eef4f8; }
+.scene__leaders [data-status="at_risk"] { stroke: #ffb347; }
+.scene__leaders circle[data-status="at_risk"] { fill: #ffb347; }
+.scene__leaders [data-status="failing"] { stroke: #ff5468; }
+.scene__leaders circle[data-status="failing"] { fill: #ff5468; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* forecast cards: callouts on the map (night colours on purpose: they sit on the night map) */
+.fc {
+  --radar: #3ddc84; --sky: #8fd8ff;
+  position: absolute; left: 0; top: 0; width: 214px; pointer-events: auto;
+  padding: 10px 12px 10px; border-radius: 14px; color: #eef4f8;
+  background: rgb(8 22 36 / 74%); backdrop-filter: blur(10px) saturate(1.3);
+  border: 1px solid rgb(143 216 255 / 18%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 22px 40px -22px rgb(0 0 0 / 90%);
+}
+.fc[data-status="at_risk"] { --sky: #ffb347; border-color: rgb(255 179 71 / 55%); }
+.fc[data-status="failing"] { --sky: #ff5468; border-color: #ff5468; }
+.fc__head { display: flex; align-items: center; gap: 7px; font-size: 0.78rem; line-height: 1.2; }
+.fc__id { padding: 0 7px; border-radius: 4px; background: #eef4f8; color: #061220; font-weight: 700; font-size: 0.72rem; }
+.fc__name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc__now { margin: 6px 0 0; display: flex; align-items: center; gap: 6px; color: var(--sky); font-weight: 600; font-size: 0.86rem; }
+.fc__icon { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* the big number: light and large, like the temperature in a weather app */
+.fc__risk { margin: 0; line-height: 0.95; font-weight: 300; letter-spacing: -0.02em; }
+.fc__num { font-size: 3.3rem; }
+.fc__pct { font-size: 1.3rem; margin-left: 2px; color: #8fa6b8; }
+.fc__risklabel { margin: 0 0 4px; color: #8fa6b8; font-size: 0.72rem; }
+.fc__spark { display: block; width: 100%; height: 30px; margin: 2px 0 6px; overflow: visible; }
+.fc__half { stroke: rgb(238 244 248 / 22%); stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+.fc__line { fill: none; stroke: var(--radar); stroke-width: 1.8; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.fc__area { fill: color-mix(in srgb, var(--radar) 22%, transparent); }
+.fc__stats { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.fc__stat { padding: 3px 0 2px; border-top: 2px solid var(--c); }
+.fc__stat--cpu { --c: #ffd166; }
+.fc__stat--memory { --c: #5eead4; }
+.fc__stat--disk { --c: #c4a7ff; }
+.fc__stat dt { color: #8fa6b8; font-size: 0.68rem; }
+.fc__stat dd { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.fc__outlook { margin: 6px 0 6px; font-size: 0.74rem; color: #c7d5df; line-height: 1.3; }
+.fc__outlook--soon { color: var(--sky); font-weight: 600; }
+.fc .visit { margin-left: 0; color: #eef4f8; border-color: rgb(238 244 248 / 30%); }
+.fc .visit:hover { border-color: #eef4f8; }
+.fc--learning .fc__num { color: #5b7386; }
+/* small map (phones, short screens): the cards keep the essentials */
+@container (max-width: 760px) {
+  .fc { width: 150px; padding: 8px 9px; }
+  .fc__num { font-size: 2.2rem; }
+  .fc__spark, .fc__stats, .fc__risklabel, .fc__outlook { display: none; }
+  .fc__name { display: none; }
+  .fc .visit__more { display: none; }
+}
+.scene__hud {
+  position: absolute; z-index: 2; left: 50%; bottom: 10px; translate: -50% 0; display: flex; align-items: center; gap: 10px;
+  color: #8fa6b8; font-size: 0.76rem; white-space: nowrap;
+}
+.scene__hud .ctl { color: #eef4f8; border-color: rgb(238 244 248 / 22%); background: rgb(8 22 36 / 65%); }
+.scene__hud .ctl:hover { border-color: #eef4f8; }
+.scene__hud .ctl:focus-visible, .fc .visit:focus-visible { outline: 2px solid #8fd8ff; outline-offset: 2px; }
+
+/* =====================================================================================
+   THE 3D LAYER: the whole page lies on a living weather map (skymap.js draws it).
+   - the panels are glass consoles floating in front of it; they lean a little against the
+     mouse (--lean-x/--lean-y, set by skymap.js) while the map shifts with it;
+   - switching tab swings the new view in while the map pans to another region;
+   - controls are physical keys, steps and timeline marks are lit orbs, bars are extruded,
+     big numbers are raised.
+   Before the map starts (no data-sky) the same panels stay solid; reduced motion = no lean, no swing.
+   ===================================================================================== */
+:root {
+  --key-edge: #06080a;                       /* the dark side of a key or slab */
+  --glass-hi: rgb(255 255 255 / 7%);         /* light catching the top edge of the glass */
+  --depth: 0 26px 50px -26px rgb(0 0 0 / 85%), 0 1px 0 rgb(0 0 0 / 40%);
+  --glass: color-mix(in srgb, var(--chassis) 72%, transparent);
+  --extrude: color-mix(in srgb, currentColor 28%, #000);
+}
+:root[data-theme="day"] {
+  --key-edge: #cbc0bb;
+  --glass-hi: rgb(255 255 255 / 85%);
+  --depth: 0 22px 40px -26px rgb(80 50 40 / 38%), 0 1px 0 rgb(80 50 40 / 12%);
+  --glass: color-mix(in srgb, var(--chassis) 84%, transparent);
+  --extrude: color-mix(in srgb, currentColor 30%, #fff);
+}
+
+/* the map behind everything, and a soft vignette over it so the text stays easy to read */
+.skymap { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; z-index: 0; pointer-events: none; }
+:root[data-sky="ready"] body { background: transparent; }
+:root[data-sky="ready"] body::after {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 40%, color-mix(in srgb, var(--bg) 25%, transparent) 30%, color-mix(in srgb, var(--bg) 78%, transparent) 100%);
+}
+.topbar, main, .sysbar { position: relative; z-index: 1; }
+
+/* glass: panels, top bar and bottom bar */
+:root[data-sky="ready"] :is(.panel, .topbar, .sysbar) {
+  background: var(--glass);
+  backdrop-filter: blur(14px) saturate(1.25);
+}
+.panel { box-shadow: inset 0 1px 0 var(--glass-hi), var(--depth); }
+.srv { box-shadow: inset 0 0 0 4px var(--chassis), inset 0 0 0 5px var(--edge), var(--depth); }
+.topbar { box-shadow: inset 0 -1px 0 var(--glass-hi), 0 12px 30px -18px rgb(0 0 0 / 70%); }
+.sysbar { box-shadow: inset 0 1px 0 var(--glass-hi), 0 -12px 30px -18px rgb(0 0 0 / 70%); }
+:root[data-scene="ready"][data-view="3d"] .scene { box-shadow: inset 0 1px 0 var(--glass-hi), var(--depth); }
+
+/* the stage: the visible view leans against the mouse, and swings in when its tab opens */
+main { perspective: 1800px; }
+main > section:not([hidden]) {
+  transform: rotateY(calc(var(--lean-x, 0) * -1deg)) rotateX(calc(var(--lean-y, 0) * 0.8deg));
+  animation: swing-in 700ms cubic-bezier(.2, .8, .2, 1) both;
+}
+#panel-results { --swing: -8deg; }
+#panel-history { --swing: 0deg; }
+#panel-ai { --swing: 8deg; }
+@keyframes swing-in { from { opacity: 0; translate: 0 0 -160px; rotate: y var(--swing, 0deg); } }
+
+/* keys: tabs, display buttons, target switch */
+.tabs { box-shadow: inset 0 2px 5px rgb(0 0 0 / 45%); }
+.tab { transition: background-color 150ms, box-shadow 150ms, translate 150ms; }
+.tab[aria-selected="true"] {
+  background: linear-gradient(180deg, var(--edge-hi), var(--edge));
+  box-shadow: 0 3px 0 var(--key-edge), 0 8px 14px -6px rgb(0 0 0 / 60%), inset 0 1px 0 var(--glass-hi), inset 0 -2px 0 var(--ch-risk);
+  translate: 0 -1px;
+}
+:is(.ctl, .target, .visit) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--edge) 55%, transparent), transparent);
+  box-shadow: 0 2px 0 var(--key-edge), inset 0 1px 0 var(--glass-hi);
+  transition: translate 120ms, box-shadow 120ms, border-color 150ms;
+}
+:is(.ctl, .target, .visit):hover { translate: 0 -1px; box-shadow: 0 3px 0 var(--key-edge), inset 0 1px 0 var(--glass-hi); }
+:is(.ctl, .target, .visit):active { translate: 0 2px; box-shadow: 0 0 0 var(--key-edge), inset 0 1px 0 var(--glass-hi); }
+.ctl[aria-pressed="true"], .target[aria-pressed="true"] {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 100%, #fff), color-mix(in srgb, var(--ink) 82%, var(--bg)));
+}
+.chip { box-shadow: inset 0 1px 3px rgb(0 0 0 / 35%); }
+
+/* lit orbs: status lights, the brand mark */
+.light, .live__dot { background-image: radial-gradient(circle at 35% 30%, rgb(255 255 255 / 70%), transparent 55%); }
+.brand__mark { box-shadow: 0 3px 0 var(--key-edge), inset 0 1px 0 rgb(255 255 255 / 10%), 0 0 calc(var(--glow) * 18px) color-mix(in srgb, var(--ch-risk) 30%, transparent); }
+
+/* "How it works": the steps are orbs on a wire; data packets run along the finished part */
+.pipeline { padding: 6px 14px; border-radius: 12px; border: 1px solid var(--edge); background: var(--chassis); box-shadow: inset 0 1px 0 var(--glass-hi), var(--depth); }
+:root[data-sky="ready"] .pipeline { background: var(--glass); backdrop-filter: blur(14px) saturate(1.25); }
+.step__n {
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--edge-hi) 70%, #fff), var(--screen) 72%);
+  box-shadow: 0 2px 0 var(--key-edge);
+}
+.step--done .step__n {
+  color: var(--on-accent); border-color: var(--nominal);
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--nominal) 45%, #fff), var(--nominal) 45%, color-mix(in srgb, var(--nominal) 45%, #000));
+}
+.step--now .step__n {
+  width: 24px; height: 24px;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--ch-risk) 40%, #fff), var(--ch-risk) 45%, color-mix(in srgb, var(--ch-risk) 40%, #000));
+  animation: orb-ring 2.4s ease-out infinite;
+}
+@keyframes orb-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ch-risk) 60%, transparent), 0 0 calc(var(--glow) * 12px) var(--ch-risk); }
+  100% { box-shadow: 0 0 0 10px transparent, 0 0 calc(var(--glow) * 12px) var(--ch-risk); }
+}
+.step::after { height: 3px; border-radius: 2px; box-shadow: inset 0 1px 1px rgb(0 0 0 / 50%); }
+.step--done::after {
+  background:
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--nominal) 30%, #fff), transparent) -40% 0 / 40% 100% no-repeat,
+    color-mix(in srgb, var(--nominal) 55%, transparent);
+  animation: packet 2.2s linear infinite;
+}
+@keyframes packet { to { background-position: 140% 0, 0 0; } }
+
+/* failure tests: physical keys that press in */
+.scenario {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--screen) 88%, #fff 6%), var(--screen));
+  box-shadow: 0 4px 0 var(--key-edge), 0 10px 18px -10px rgb(0 0 0 / 70%), inset 0 1px 0 var(--glass-hi);
+  transition: translate 120ms, box-shadow 120ms, border-color 200ms;
+}
+.scenario:hover:not(:disabled) {
+  translate: 0 -2px;
+  box-shadow: 0 6px 0 var(--key-edge), 0 16px 24px -12px color-mix(in srgb, var(--sc) 45%, transparent), inset 0 1px 0 var(--glass-hi);
+}
+.scenario:active:not(:disabled) { transform: none; translate: 0 3px; box-shadow: 0 1px 0 var(--key-edge), inset 0 1px 0 var(--glass-hi); }
+.btn-stop { box-shadow: 0 3px 0 color-mix(in srgb, var(--alarm) 45%, #000); }
+.btn-stop:active { translate: 0 2px; box-shadow: 0 1px 0 color-mix(in srgb, var(--alarm) 45%, #000); }
+.progress { box-shadow: inset 0 1px 3px rgb(0 0 0 / 50%); }
+.progress span { background: linear-gradient(180deg, color-mix(in srgb, var(--caution) 55%, #fff), var(--caution) 50%, color-mix(in srgb, var(--caution) 60%, #000)); }
+
+/* recessed screens: the timeline, the results chart, the AI's signals */
+:is(.track, .lead-chart, .brain__signals) { box-shadow: inset 0 2px 10px rgb(0 0 0 / 55%), inset 0 0 0 1px var(--edge), 0 1px 0 var(--glass-hi); }
+
+/* the timeline: a lit rail with glass orbs */
+.mark::before { top: 9px; height: 4px; border-radius: 2px; background: linear-gradient(180deg, var(--edge-hi), var(--edge) 60%, var(--key-edge)); }
+.mark__dot { width: 18px; height: 18px; background-image: radial-gradient(circle at 35% 30%, rgb(255 255 255 / 65%), transparent 50%); }
+.mark--warning .mark__dot, .mark--fix .mark__dot, .mark--failure .mark__dot { width: 20px; height: 20px; top: 2px; }
+
+/* raised numbers: they stand off the glass */
+:is(.figure dt, .brain__facts dt, .incident__headline, .results__lead strong) {
+  text-shadow: 0 2px 14px rgb(0 0 0 / 35%);
+}
+.risk__num { text-shadow: 0 0 calc(var(--glow) * 22px) color-mix(in srgb, currentColor 30%, transparent); }
+
+/* results: the figures are raised tiles */
+.figures { gap: 14px; }
+.figure {
+  border: 1px solid var(--edge); border-left: 3px solid var(--ch-risk); border-radius: 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--chassis) 60%, transparent), color-mix(in srgb, var(--screen) 40%, transparent));
+  box-shadow: 0 5px 0 var(--key-edge), 0 18px 26px -18px rgb(0 0 0 / 70%), inset 0 1px 0 var(--glass-hi);
+}
+
+/* bars with depth: a lit top face and a shadow on the floor */
+.bar { position: relative; height: 16px; }
+.bar::before { /* the top face, seen from slightly above */
+  content: ""; position: absolute; left: 2px; right: 2px; bottom: 100%; height: 5px;
+  background: inherit; filter: brightness(1.45); transform: skewX(-40deg); transform-origin: bottom; border-radius: 2px 2px 0 0;
+}
+.bar--ai { background: linear-gradient(180deg, color-mix(in srgb, var(--ch-risk) 80%, #fff), var(--ch-risk) 40%, color-mix(in srgb, var(--ch-risk) 65%, #000)); border-radius: 3px; box-shadow: 0 8px 12px -6px color-mix(in srgb, var(--ch-risk) 55%, transparent); }
+.bar--classic { background: linear-gradient(180deg, color-mix(in srgb, var(--alarm) 80%, #fff), var(--alarm) 40%, color-mix(in srgb, var(--alarm) 65%, #000)); border-radius: 3px; box-shadow: 0 8px 12px -6px color-mix(in srgb, var(--alarm) 55%, transparent); }
+.signal__bar { height: 10px; overflow: visible; box-shadow: inset 0 1px 2px rgb(0 0 0 / 55%); }
+.signal__bar span {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ch-memory) 70%, #fff), var(--ch-memory) 45%, color-mix(in srgb, var(--ch-memory) 60%, #000));
+  box-shadow: 0 0 calc(var(--glow) * 10px) color-mix(in srgb, var(--ch-memory) 45%, transparent);
+}
+
+/* incident history: every test is a slab */
+.history__table { border-collapse: separate; border-spacing: 0 7px; }
+.history__table td {
+  background: color-mix(in srgb, var(--screen) 55%, transparent);
+  border-bottom: 3px solid var(--key-edge); border-top: 1px solid var(--glass-hi);
+  transition: translate 150ms, background-color 150ms;
+}
+.history__table td:first-child { border-radius: 9px 0 0 9px; border-left: 3px solid var(--edge-hi); }
+.history__table td:last-child { border-radius: 0 9px 9px 0; }
+.history__table tbody tr:hover td { translate: 0 -2px; background: color-mix(in srgb, var(--screen) 80%, transparent); }
+.badge { box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 0 calc(var(--glow) * 10px) color-mix(in srgb, currentColor 30%, transparent); }
+
+/* mission log: small slabs */
+.event { background: color-mix(in srgb, var(--screen) 45%, transparent); border-radius: 0 8px 8px 0; box-shadow: 0 2px 0 var(--key-edge); }
+
+/* the overall status: a glowing capsule in the top bar */
+.verdict {
+  --v: var(--dim);
+  padding: 4px 14px 4px 10px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--v) 55%, transparent);
+  background: color-mix(in srgb, var(--v) 11%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-hi), 0 0 calc(var(--glow) * 22px) -6px var(--v);
+}
+.verdict[data-status="healthy"] { --v: var(--nominal); }
+.verdict[data-status="at_risk"] { --v: var(--caution); }
+.verdict[data-status="failing"] { --v: var(--alarm); animation: verdict-alarm 1.2s ease-in-out infinite; }
+@keyframes verdict-alarm { 50% { box-shadow: inset 0 1px 0 var(--glass-hi), 0 0 calc(var(--glow) * 30px) 0 var(--v); } }
+
+/* a thin line of sky light along the top edge of every glass panel */
+.panel::after {
+  content: ""; position: absolute; top: -1px; left: 14%; right: 14%; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ch-risk) 75%, transparent), transparent);
+  box-shadow: 0 0 calc(var(--glow) * 10px) color-mix(in srgb, var(--ch-risk) 50%, transparent);
+}
+
+/* the newest line in the mission log stands out */
+.event:first-child {
+  background: color-mix(in srgb, var(--screen) 80%, transparent);
+  box-shadow: 0 2px 0 var(--key-edge), 0 0 0 1px color-mix(in srgb, var(--edge-hi) 60%, transparent), -10px 0 24px -14px var(--ch-risk);
+}
+
+/* the AI's label over its radar mast in the forecast map */
+.core-label {
+  position: absolute; left: 0; top: 0; pointer-events: auto; white-space: nowrap;
+  padding: 1px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #eef4f8;
+  background: rgb(8 22 36 / 70%); border: 1px solid rgb(143 216 255 / 45%);
+}
+
+/* the guided tour card and pop-ups are glass too */
+:root[data-sky="ready"] .tour__card { background: var(--glass); backdrop-filter: blur(16px) saturate(1.25); }
+
 /* ---------- smaller screens: a normal scrolling page ---------- */
 @media (max-width: 1199px) {
   .topbar { grid-template-columns: auto 1fr auto; }
@@ -535,6 +844,7 @@ body.one-screen .events { max-height: none; }
   .live-grid { grid-template-columns: 1fr 1fr; grid-template-rows: none; grid-template-areas: "s1 s2" "pipe pipe" "inc inc" "console log"; }
   .live-grid--3 { grid-template-areas: "s1 s2" "s3 ." "pipe pipe" "inc inc" "console log"; }
   .srv { min-height: 420px; }
+  :root[data-scene="ready"][data-view="3d"] .scene { grid-row: 1 / 2; min-height: 460px; }
 }
 @media (max-width: 860px) {
   .topbar { grid-template-columns: 1fr; gap: 10px; }
@@ -549,8 +859,12 @@ body.one-screen .events { max-height: none; }
   .figures { grid-template-columns: 1fr 1fr; }
   .history__table thead { display: none; }
   .history__table tr { display: grid; grid-template-columns: 1fr 1fr; padding: 6px 0; border-bottom: 1px solid var(--edge); }
-  .history__table td { border: 0; padding: 3px 6px; }
+  .history__table td { border: 0; padding: 3px 6px; background: none; border-radius: 0 !important; }
+  .history__table tr { background: color-mix(in srgb, var(--screen) 55%, transparent); border: 0; border-bottom: 3px solid var(--key-edge); border-radius: 9px; margin-bottom: 8px; padding: 6px; }
   .sysbar { justify-content: flex-start; }
+  :root[data-scene="ready"][data-view="3d"] .scene,
+  :root[data-scene="ready"][data-view="3d"] .live-grid--3 .scene { grid-column: 1 / -1; grid-row: 1 / 3; min-height: 420px; }
+  .scene__hint { display: none; }
 }
 @media (max-width: 560px) {
   main, .topbar, .sysbar { padding-left: 12px; padding-right: 12px; }
@@ -568,4 +882,5 @@ body.one-screen .events { max-height: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  main > section:not([hidden]) { transform: none; }
 }

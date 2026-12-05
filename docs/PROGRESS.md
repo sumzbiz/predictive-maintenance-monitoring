@@ -565,3 +565,63 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   read from `monitoring/prometheus/targets/live-probe.json` (written by `make targets` from
   CLIENS's Terraform output, so it follows the site; hidden after `make destroy`); the copy's is
   `COPY_SITE_URL` (default `http://localhost/`). Only http(s) addresses become links (tested).
+
+### 3D Control Room (owner request, 2026-12-05)
+- The live view opens as a 3D server room (`static/scene3d.js`, three.js 0.187.0 vendored in
+  `static/vendor/three/`, MIT, sha512 checked against npm). Each site is a rack: its screen is
+  the site's monitor drawn on a canvas (risk, CPU, memory, disk, forecast, API), the LEDs blink
+  faster with more CPU, the edges, beacon and floor light take the status colour (amber pulse for
+  a warning, red flash when down). Labels under the racks: code, status, **Open website**.
+- Drag to turn (limited angles, no going under the floor), scroll to zoom, **Reset view**; a 2 s
+  camera glide on load (none with reduced motion); at most 30 frames a second, only when visible.
+- **3D view** on/off button in the bottom bar (remembered); without WebGL the flat monitors
+  are shown automatically. The tour points at the 3D room when it is on.
+- Owner asked for free AI art: the backdrop is from Pollinations.ai (free, no account; watermark
+  cropped; credits in `static/art/CREDITS.md`). The second image (floor) was refused by its free
+  rate limit, so the floor is drawn in code. Higgsfield (0 credits), Open-Higgsfield-AI (paid
+  Muapi key) and freefield (24 GB GPU; this laptop has 6 GB) were not used.
+- Pre-commit: `static/vendor/` is excluded from the whitespace fixers and the 1 MB file check
+  (`three.core.js` is 1.4 MB and must stay unchanged).
+- New test: the page maps `three` to the vendored copy and every 3D file is served locally.
+- Checked in the browser: load, drag, reset, flat/3D switch, warning and down looks (fake state
+  in the page only), day mode, 700/400/360 px widths, the tour, no console errors.
+- Then (owner: "enhance the whole website, not only those"): the whole page is now set in a 3D
+  server room (`static/room3d.js`): a corridor of racks with blinking LEDs, ceiling light
+  strips, a grid floor and drifting dust behind every tab. Each tab is a different camera spot
+  (Live down the corridor, Results left wall, History further in, The AI right wall) and the
+  camera glides between them; it leans a little with the mouse while the panels lean the other
+  way. All panels, the top and bottom bars and the tour card are glass over the room; tabs,
+  buttons and failure tests are keys that press in; the steps and timeline marks are lit orbs
+  with data packets running along the finished steps; result bars and the AI's signal bars
+  are extruded; big numbers are raised; incident history rows are slabs. Day mode gets a light
+  room. Reduced motion: still room, no lean, no swing. Without WebGL: solid panels as before.
+- Checked in the browser: every tab in night and day mode, text stays sharp on the leaning
+  panels, no console errors.
+- Then (owner: "more attractive"): the 3D view got bloom (every light glows; the screens are
+  kept under the glow threshold so their text stays sharp), a mirror floor, the **AI core**
+  between the racks (worst site's colour, pulse quickens with the highest risk) and **data
+  cables** with light packets from each rack to it (none from a site that is down). Page:
+  the overall status is a glowing capsule, light catches the top edge of every panel, the
+  newest mission-log line stands out. Add-ons vendored from the same three.js package
+  (`vendor/three/addons/`, import map `three/addons/`). Checked: normal and warning looks
+  (fake state in the page only), drag, reset, the 3D view button, no console errors.
+
+### Failure-forecast redesign (owner: "more unique and different", 2026-12-05)
+- Owner chose "Storm forecast" out of four directions (storm forecast, orbital control, ICU
+  ward, engineering blueprint). Reason: the dark-glass-and-neon-green look was the generic
+  "tech dashboard"; a weather forecast is specific to what PMIMS does (predicting failures).
+- Live view: a 3D island map (`scene3d.js` rewritten): a lit city per site; clouds build and
+  darken with the risk; rain on a warning; lightning and a city blackout when down; the AI as a
+  radar mast whose sweep lights each site's radar echo (green/yellow/orange/red by risk);
+  reflecting sea, bloom; forecast cards at the sides as map callouts (condition icon, chance of
+  failure, last 30 min of risk, CPU/memory/disk, outlook, Open website).
+- Whole page: `skymap.js` (was `room3d.js`) draws a living weather map behind every tab:
+  isobars by marching squares around drifting highs and lows, wind particles streaming along
+  them; it pans to another region per tab. Plain canvas, 30 fps cap, still with reduced motion.
+- Palette: ocean-night blue, clear-sky cyan, storm amber, storm red; day mode is a printed
+  forecast map. Big numbers light and large like a weather app. Brand mark: a radar.
+- Words: status Clear / Storm warning / Down; "Chance of failure"; tour rewritten.
+- Checked in the browser: normal, warning and down looks (fake state in the page only), every
+  tab, no console errors. The Pollinations backdrop
+  (`static/art/server-room.jpg` + its credits) was no longer used and was removed (owner's decision);
+  every picture on the page is now drawn in code.
