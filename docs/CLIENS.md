@@ -29,7 +29,7 @@ lab was removed (decisions below; its code is at the git tag `lab-final`). The C
 | The two demos (simulated lab locally + on AWS) | **Deleted from the code**: sample app, load generator, target containers, their tests, PMIMS's own Terraform environment, its AWS compose/rules and the CD + AWS-retrain workflows |
 | The CLIENS test copy | **Always on**: it starts with the system (`make up`), capped like the t3.small; the Control Room shows two boards, "CLIENS website (live)" and "CLIENS test copy" |
 | The model | **Keep v4** (no retraining forced by the change) |
-| `make deploy` / `make destroy` | Drive **CLIENS's own** Terraform and deploy script; apply and destroy still ask first. The old state bucket and the 2 SSM parameters left in AWS are not touched |
+| `make deploy` / `make destroy` | Drive **CLIENS's own** Terraform and deploy script; apply and destroy still ask first. The old PMIMS state bucket, lock table and 2 SSM parameters were deleted afterwards (owner request, 2026-12-05) |
 | The lab's results | **Kept as history** in RESULTS.md sections 1-6, marked "former lab", local git tag `lab-final`; the Control Room's Results tab shows CLIENS results |
 | Retraining | A **weekly Windows task** runs `make retrain` (only when the PC is awake); same promotion rule; every run logged in MLflow |
 | Live fixes on the copy | Enabled in `.env` (`CLIENS_LIVE_HOSTS=cliens,cliens-local`) so the test console shows real repairs; the copy is this PC's own test system |

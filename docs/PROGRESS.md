@@ -540,5 +540,11 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   test); it now reports a lead time only when a failure happened, otherwise the warning time.
 - The mission log showed "unknown: no automatic fix..." for alerts about PMIMS's own services
   (`TargetDown` has no host label); it now names the service.
-### Not touched (as decided)
-- AWS: the old PMIMS state bucket + lock table and the two `/pmims/*` SSM parameters.
+### AWS clean-up (owner request, later on 2026-12-05)
+- Deleted the last PMIMS resources in AWS: state bucket `pmims-tfstate-765332580593-ap-south-1`
+  (12 versions of the destroyed environment's state, the newest empty), lock table
+  `pmims-tflock`, SSM parameters `/pmims/grafana_admin_password` and `/pmims/slack_webhook_url`.
+  Checked first that nothing used them (CLIENS keeps its Terraform state locally). Kept: the
+  live site and its `pmims-cliens-*` IAM role, the `pmims-deployer` user and its policy.
+- Still in the repository: `infra/bootstrap` (the Terraform that created them), `make
+  destroy-bootstrap` and the CI job that validates it - now dead code, to be removed.
