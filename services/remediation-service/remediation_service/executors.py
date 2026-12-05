@@ -76,16 +76,27 @@ class CliensSsmExecutor:
     }
 
     def __init__(self, client=None, region: str | None = None, wait_s: float = 60) -> None:
-        if client is None:
-            import boto3  # only needed when a fix really runs
-
-            client = boto3.client("ssm", region_name=region or os.getenv("AWS_REGION"))
-            self.ec2 = boto3.client("ec2", region_name=region or os.getenv("AWS_REGION"))
-        else:
-            self.ec2 = None
+        # The AWS clients are created on the first real fix, not here: the service builds its
+        # executors when it starts, and that must work without AWS settings (in CI there is
+        # no region at all). A missing region or credential is then a fix logged as failed,
+        # not a service that cannot start. An injected client (tests) is used as it is.
         self.ssm = client
+        self.ec2 = None
+        self._create_clients = client is None
+        self.region = region
         self.wait_s = wait_s
         self._instances: dict[str, str] = {}
+
+    def _connect(self) -> None:
+        """Create the SSM + EC2 clients once, on the first fix that really runs."""
+        if not self._create_clients:
+            return
+        import boto3  # only needed when a fix really runs
+
+        region = self.region or os.getenv("AWS_REGION")
+        self.ssm = boto3.client("ssm", region_name=region)
+        self.ec2 = boto3.client("ec2", region_name=region)
+        self._create_clients = False
 
     def instance_filters(self, host: str) -> list[dict]:
         """EC2 filters that can only ever match the CLIENS instance."""
@@ -113,6 +124,7 @@ class CliensSsmExecutor:
         if action not in self.COMMANDS:
             return Result(False, f"{action} is not available on {host}")
         try:
+            self._connect()
             instance = self.instance_id(host)
             sent = self.ssm.send_command(
                 InstanceIds=[instance],
