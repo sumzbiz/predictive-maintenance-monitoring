@@ -1,0 +1,20 @@
+# Dead man's switch. This alert is ALWAYS firing on purpose.
+#
+# Alertmanager sends it every minute to an outside heartbeat service (HEARTBEAT_URL in .env,
+# e.g. a free healthchecks.io check). If the heartbeats stop - the PC went to sleep, Docker
+# stopped, Prometheus or Alertmanager crashed, or the alert pipeline is broken - the outside
+# service notices the silence and alerts the owner. Monitoring that can fail silently is the
+# one failure PMIMS could not report on its own.
+groups:
+  - name: pmims-watchdog
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        for: 1m # like every rule here; the heartbeat starts a minute after Prometheus does
+        labels:
+          severity: none
+          kind: meta
+        annotations:
+          summary: PMIMS is alive (this alert always fires; its absence is the alarm)
+          reason: heartbeat of the monitoring itself (Prometheus -> Alertmanager -> outside check)
+          suggested_action: none; if the outside check reports silence, wake the PC and run make up

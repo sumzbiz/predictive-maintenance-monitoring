@@ -25,6 +25,9 @@ HELD_BACK_WHEN_UNTRAINED = {"FailurePredicted", "AnomalyDetected"}
 # Info-only alerts the remediation service records as "notify only" although nobody is
 # notified (severity info): bookkeeping, not decisions, so they are not shown as actions.
 BOOKKEEPING_ALERTS = {"ModelNotTrainedForHost"}
+# The dead man's switch always fires on purpose (monitoring/prometheus/rules/watchdog.yml):
+# not news, never shown.
+ALWAYS_FIRING = {"Watchdog"}
 FAILURE_NAMES = {
     "disk_fill": "a full disk",
     "memory_leak": "running out of memory",
