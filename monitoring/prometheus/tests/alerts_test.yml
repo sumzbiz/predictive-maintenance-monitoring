@@ -5,6 +5,7 @@ rule_files:
   - ../rules/predictive.yml
   - ../rules/classic.yml
   - ../rules/cliens-alerts.yml
+  - ../rules/watchdog.yml
 
 evaluation_interval: 30s
 
@@ -185,3 +186,21 @@ tests:
               reason: "An outside check (home page or /api/health/ready) has failed for 2 minutes and the API cannot be confirmed up"
               confidence: "certain (observed failure)"
               suggested_action: "notify_only - check the instance (AppDown / TargetDown alerts)"
+
+  - name: the dead man's switch fires after 1 minute, with no input at all
+    interval: 30s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: Watchdog
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+              kind: meta
+            exp_annotations:
+              summary: PMIMS is alive (this alert always fires; its absence is the alarm)
+              reason: heartbeat of the monitoring itself (Prometheus -> Alertmanager -> outside check)
+              suggested_action: none; if the outside check reports silence, wake the PC and run make up

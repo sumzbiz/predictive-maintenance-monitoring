@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,8 +99,8 @@ def test_alertmanager_render_only_configured_channels_and_no_inline_secrets(tmp_
 
     config, secrets = render_alertmanager.render({}, "http://r/webhook")
     parsed = yaml.safe_load(config)
-    assert [r["name"] for r in parsed["receivers"]] == ["remediation", "notify"]
-    assert parsed["route"]["routes"][0]["receiver"] == "remediation"
+    assert [r["name"] for r in parsed["receivers"]] == ["heartbeat", "remediation", "notify"]
+    assert parsed["route"]["routes"][1]["receiver"] == "remediation"
     assert secrets == {}
     # drift suppresses the classifier's alert on that host (not the forecast's)
     drift_rule = next(r for r in parsed["inhibit_rules"] if "ModelDriftDetected" in str(r))
@@ -111,5 +112,31 @@ def test_alertmanager_render_only_configured_channels_and_no_inline_secrets(tmp_
     config, secrets = render_alertmanager.render(env, "http://r/webhook")
     assert "SECRET" not in config  # secrets are referenced by file, never inlined
     assert set(secrets) == {"slack_webhook_url", "telegram_bot_token"}
-    notify = yaml.safe_load(config)["receivers"][1]
+    notify = yaml.safe_load(config)["receivers"][2]
     assert notify["telegram_configs"][0]["chat_id"] == 42
+
+
+def test_dead_mans_switch_goes_only_to_the_heartbeat_and_its_url_stays_secret():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import render_alertmanager
+
+    # without HEARTBEAT_URL the Watchdog is still routed away from everything else
+    parsed = yaml.safe_load(render_alertmanager.render({}, "http://r/webhook")[0])
+    first = parsed["route"]["routes"][0]
+    assert first["receiver"] == "heartbeat" and first["matchers"] == ['alertname="Watchdog"']
+    assert first["continue"] is False  # never reaches the remediation service or Slack
+    assert parsed["receivers"][0] == {"name": "heartbeat"}  # a null receiver
+
+    env = {"HEARTBEAT_URL": "https://hc-ping.example/SECRET-UUID"}
+    config, secrets = render_alertmanager.render(env, "http://r/webhook")
+    assert "SECRET" not in config
+    assert secrets == {"heartbeat_url": env["HEARTBEAT_URL"]}
+    parsed = yaml.safe_load(config)
+    hook = parsed["receivers"][0]["webhook_configs"][0]
+    assert hook["url_file"].endswith("/secrets/heartbeat_url")
+    assert parsed["route"]["routes"][0]["repeat_interval"] == "1m"  # a ping every minute
+    with pytest.raises(SystemExit):
+        render_alertmanager.render({"HEARTBEAT_URL": "http://plain.example"}, "http://r/webhook")
+
+    rule = yaml.safe_load((ROOT / "monitoring/prometheus/rules/watchdog.yml").read_text())
+    assert rule["groups"][0]["rules"][0]["expr"] == "vector(1)"

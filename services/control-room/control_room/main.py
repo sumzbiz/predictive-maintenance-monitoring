@@ -100,6 +100,8 @@ def normalise_alerts(raw: list[dict]) -> list[dict]:
     out = []
     for a in raw:
         labels, ann = a.get("labels", {}), a.get("annotations", {})
+        if labels.get("alertname") in story.ALWAYS_FIRING:
+            continue
         out.append(
             {
                 "alertname": labels.get("alertname", ""),
