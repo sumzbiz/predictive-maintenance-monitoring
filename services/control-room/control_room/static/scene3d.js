@@ -71,7 +71,8 @@ camera.position.copy(reduceMotion ? HOME.pos : START);
 const composer = new EffectComposer(renderer);
 composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 composer.addPass(new RenderPass(scene, camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.4, 0.82));
+const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.4, 0.82);
+composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -88,12 +89,33 @@ controls.maxAzimuthAngle = 0.8;
 controls.update();
 
 // ------------------------------------------------------------------ light
-scene.add(new THREE.HemisphereLight(0x8fb8d8, 0x061220, 0.9));
-const moon = new THREE.DirectionalLight(0xbcd7ff, 1.4);
+const hemi = new THREE.HemisphereLight(0x8fb8d8, 0x061220, 0.9);
+scene.add(hemi);
+const moon = new THREE.DirectionalLight(0xbcd7ff, 1.4); // the moon at night, the sun by day
 moon.position.set(-6, 8, 4);
 scene.add(moon);
 
-// ------------------------------------------------------------------ the island
+// ------------------------------------------------------------------ night and day
+// Night mode shows the map at night, day mode in daylight. Switching blends between the two in
+// 1.6 s and passes through a warm dusk on the way: a sunset (to night) or a sunrise (to day).
+const NIGHT = {
+  bg: "#061220", hemiSky: "#8fb8d8", hemiGround: "#061220", hemi: 0.9, sunColor: "#bcd7ff", sun: 1.4,
+  sea: "#3a5468", tint: "#06182a", tintOp: 0.55, grid: 0.35, building: "#14222e", windows: 1,
+  cloudLight: "#dfe9f2", cloudDark: "#2b3644", rain: "#9fc6e2", radar: "#8fd8ff", dome: "#bfe6ff", bloom: 0.7, exposure: 1.1,
+};
+const DAY = {
+  bg: "#cfe2ef", hemiSky: "#ffffff", hemiGround: "#6f8f6a", hemi: 1.5, sunColor: "#fff2dc", sun: 2.6,
+  sea: "#a9d3e6", tint: "#3f97c2", tintOp: 0.42, grid: 0.16, building: "#e8edf1", windows: 0.06,
+  cloudLight: "#ffffff", cloudDark: "#4c5866", rain: "#47708f", radar: "#0b4f7a", dome: "#0b6fa8", bloom: 0.16, exposure: 1.0,
+};
+const DUSK = new THREE.Color("#f0a070");
+const isDay = () => root.dataset.theme === "day";
+const sky = { k: isDay() ? 1 : 0, target: isDay() ? 1 : 0, building: new THREE.Color(), rain: new THREE.Color(), cloudLight: new THREE.Color(), cloudDark: new THREE.Color() };
+const cA = new THREE.Color(), cB = new THREE.Color();
+function mixColor(key, k, out = new THREE.Color()) { return out.copy(cA.set(NIGHT[key])).lerp(cB.set(DAY[key]), k); }
+const mixNum = (key, k) => NIGHT[key] + (DAY[key] - NIGHT[key]) * k;
+
+
 // A small value-noise (no library): smooth random hills, the same every load (seeded).
 function hash(x, y) {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
@@ -123,22 +145,28 @@ function height(x, z) {
   return h - 0.32 * (1 - island) - 0.06;
 }
 
-// a topographic map: height bands in steps, faceted, from shallow blue to snowy grey
-const BANDS = ["#0f2d44", "#16405a", "#1e5270", "#2b6584", "#3f7a97", "#5c92ab", "#86afc2"].map((c) => new THREE.Color(c));
+// a topographic map: height bands in steps, faceted. At night: shades of blue up to a snowy
+// grey; by day: shallows, a sandy coast, green hills, rocky tops.
+const BANDS_NIGHT = ["#0f2d44", "#16405a", "#1e5270", "#2b6584", "#3f7a97", "#5c92ab", "#86afc2"].map((c) => new THREE.Color(c));
+const BANDS_DAY = ["#6fb1cc", "#e6d6a8", "#b3d495", "#8fc078", "#6fa863", "#568b52", "#aab59c"].map((c) => new THREE.Color(c));
 const terrainGeo = new THREE.PlaneGeometry(16, 10, 170, 110);
 terrainGeo.rotateX(-Math.PI / 2);
+const bandOf = new Uint8Array(terrainGeo.attributes.position.count); // each corner's height band
 {
   const pos = terrainGeo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), z = pos.getZ(i);
-    const h = height(x, z);
+    const h = height(pos.getX(i), pos.getZ(i));
     pos.setY(i, h);
-    const band = BANDS[Math.max(0, Math.min(BANDS.length - 1, Math.floor(h / 0.14)))];
-    colors.set([band.r, band.g, band.b], i * 3);
+    bandOf[i] = Math.max(0, Math.min(BANDS_NIGHT.length - 1, Math.floor(h / 0.14)));
   }
-  terrainGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  terrainGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3));
   terrainGeo.computeVertexNormals();
+}
+function paintTerrain(k) { // k: 0 = night, 1 = day
+  const bands = BANDS_NIGHT.map((c, i) => c.clone().lerp(BANDS_DAY[i], k));
+  const col = terrainGeo.attributes.color;
+  for (let i = 0; i < bandOf.length; i++) { const b = bands[bandOf[i]]; col.setXYZ(i, b.r, b.g, b.b); }
+  col.needsUpdate = true;
 }
 const terrain = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, metalness: 0.05 }));
 scene.add(terrain);
@@ -203,8 +231,8 @@ const echoTexture = canvasTexture(128, (ctx, s) => {
 // the radar sweep: a bright leading edge fading behind it
 const sweepTexture = canvasTexture(256, (ctx, s) => {
   const g = ctx.createConicGradient(0, s / 2, s / 2);
-  g.addColorStop(0, "rgba(143,216,255,0.42)");
-  g.addColorStop(0.05, "rgba(143,216,255,0.1)");
+  g.addColorStop(0, "rgba(143,216,255,0.9)"); // drawn strong; the material's opacity tones it down at night
+  g.addColorStop(0.05, "rgba(143,216,255,0.21)");
   g.addColorStop(0.11, "rgba(143,216,255,0)");
   g.addColorStop(1, "rgba(143,216,255,0)");
   ctx.fillStyle = g;
@@ -213,6 +241,46 @@ const sweepTexture = canvasTexture(256, (ctx, s) => {
   ctx.fill();
 });
 
+function setSky(k) {
+  sky.k = k;
+  const dusk = Math.sin(Math.PI * k) * 0.45; // 0 at night and by day, warmest half way
+  const bg = mixColor("bg", k).lerp(DUSK, dusk);
+  scene.background.copy(bg);
+  scene.fog.color.copy(bg);
+  hemi.color.copy(mixColor("hemiSky", k));
+  hemi.groundColor.copy(mixColor("hemiGround", k));
+  hemi.intensity = mixNum("hemi", k);
+  moon.color.copy(mixColor("sunColor", k).lerp(DUSK, dusk));
+  moon.intensity = mixNum("sun", k);
+  moon.position.set(-6 + 11 * k, 8 + 2 * k, 4 - k);
+  sea.material.uniforms.color.value.copy(mixColor("sea", k));
+  seaTint.material.color.copy(mixColor("tint", k));
+  seaTint.material.opacity = mixNum("tintOp", k);
+  graticule.material.opacity = mixNum("grid", k);
+  mixColor("building", k, sky.building);
+  mixColor("rain", k, sky.rain);
+  mixColor("cloudLight", k, sky.cloudLight);
+  mixColor("cloudDark", k, sky.cloudDark);
+  ringMat.color.copy(mixColor("radar", k));
+  ringMat.opacity = 0.16 + 0.14 * k;
+  dome.material.color.copy(mixColor("dome", k));
+  const blending = k > 0.5 ? THREE.NormalBlending : THREE.AdditiveBlending; // light adds up at night; ink by day
+  for (const m of radarMats) if (m.blending !== blending) { m.blending = blending; m.needsUpdate = true; }
+  sweep.material.color.copy(mixColor("radar", k)).lerp(cA.set("#ffffff"), 1 - k);
+  sweep.material.opacity = 0.47 + 0.4 * k; // ink by day needs more than light at night
+  bloom.strength = mixNum("bloom", k);
+  renderer.toneMappingExposure = mixNum("exposure", k);
+  for (const city of cities.values()) {
+    city.windows.color.copy(sky.building);
+    city.rain.material.color.copy(sky.rain);
+  }
+  paintTerrain(k);
+}
+new MutationObserver(() => {
+  sky.target = isDay() ? 1 : 0;
+  if (reduceMotion || root.dataset.view !== "3d" || !container.offsetParent) setSky(sky.target); // nobody sees it: no sunset
+}).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+
 // ------------------------------------------------------------------ the AI: a radar mast
 const mastBase = height(MAST.x, MAST.y);
 const mastMat = new THREE.MeshStandardMaterial({ color: 0x9fb7c9, roughness: 0.4, metalness: 0.7 });
@@ -220,6 +288,7 @@ const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.06, RADAR_Y - ma
 mast.position.set(MAST.x, mastBase + (RADAR_Y - mastBase) / 2, MAST.y);
 scene.add(mast);
 const dome = new THREE.Mesh(new THREE.SphereGeometry(0.12, 24, 16), new THREE.MeshBasicMaterial({ color: 0xbfe6ff, toneMapped: false }));
+const radarMats = []; // the sweep and the echoes: glowing light at night, printed ink by day
 dome.position.set(MAST.x, RADAR_Y, MAST.y);
 scene.add(dome);
 
@@ -235,6 +304,7 @@ const sweep = new THREE.Mesh(
   new THREE.CircleGeometry(4.6, 96),
   new THREE.MeshBasicMaterial({ map: sweepTexture, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
 );
+radarMats.push(sweep.material);
 sweep.rotation.x = -Math.PI / 2;
 radar.add(sweep);
 
@@ -258,7 +328,7 @@ function makeCity(host, index) {
 
   // buildings with lit windows (their brightness tells the status: dark = outage)
   const windows = new THREE.MeshStandardMaterial({
-    color: 0x14222e, roughness: 0.6, metalness: 0.3, emissive: 0xffffff, emissiveMap: windowsTexture, emissiveIntensity: 1.6,
+    color: sky.building.clone(), roughness: 0.6, metalness: 0.3, emissive: 0xffffff, emissiveMap: windowsTexture, emissiveIntensity: 1.6,
   });
   const blocks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), windows, BUILDINGS);
   const m = new THREE.Matrix4();
@@ -290,6 +360,7 @@ function makeCity(host, index) {
   echo.rotation.x = -Math.PI / 2;
   echo.position.set(cx, RADAR_Y + 0.01, cz);
   scene.add(echo);
+  radarMats.push(echo.material);
 
   // the cloud: puffs (sprites) that appear, grow and darken as the risk rises
   const cloud = new THREE.Group();
@@ -312,7 +383,7 @@ function makeCity(host, index) {
   for (let i = 0; i < RAIN; i++) resetDrop(rainPos, i, ground, true);
   const rainGeo = new THREE.BufferGeometry();
   rainGeo.setAttribute("position", new THREE.BufferAttribute(rainPos, 3));
-  const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: 0x9fc6e2, transparent: true, opacity: 0 }));
+  const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: sky.rain.clone(), transparent: true, opacity: 0 }));
   rain.position.set(cx, 0, cz);
   scene.add(rain);
 
@@ -325,6 +396,7 @@ function makeCity(host, index) {
   scene.add(flash);
 
   const card = makeCard(host);
+  if (sky.k > 0.5) { echo.material.blending = THREE.NormalBlending; }
   return {
     host, cx, cz, ground, windows, glow, beacon, echo, cloud, puffs, rain, rainPos, bolt, flash, card,
     status: "unknown", risk: 0, shown: 0, echoBoost: 0, nextBolt: 0, boltOff: 0,
@@ -382,6 +454,7 @@ function makeCard(host) {
   const num = el("span", "fc__num", "--");
   risk.append(num, el("span", "fc__pct", "%"));
   const riskLabel = el("p", "fc__risklabel", "chance of failure in the next 30 min");
+  const pctEl = risk.lastChild;
   const spark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   spark.setAttribute("viewBox", "0 0 200 36");
   spark.setAttribute("preserveAspectRatio", "none");
@@ -405,7 +478,7 @@ function makeCard(host) {
   visit.append("Open", el("span", "visit__more", " website"));
   card.append(head, now, risk, riskLabel, spark, stats, outlook, visit);
   labels.append(card);
-  return { card, name, icon, cond, num, spark, statEls, outlook, visit };
+  return { card, name, icon, cond, num, pctEl, riskLabel, spark, statEls, outlook, visit };
 }
 
 function pct(v) { return v == null ? "--" : String(Math.round(v * 100)); }
@@ -418,7 +491,11 @@ function updateCard(city, h) {
   const w = weatherOf(h);
   c.icon.innerHTML = ICONS[w.icon];
   c.cond.textContent = w.word;
-  c.num.textContent = h.trained === false ? "--" : pct(h.risk);
+  // a site that is down is past forecasting: say so instead of showing a chance
+  const down = h.status === "failing";
+  c.num.textContent = down ? "Down" : h.trained === false ? "--" : pct(h.risk);
+  c.pctEl.hidden = down;
+  c.riskLabel.textContent = down ? "the failure is happening now" : "chance of failure in the next 30 min";
   c.card.style.setProperty("--radar", h.trained === false ? "#5b7386" : radarColor(h.risk || 0));
   for (const k of ["cpu", "memory", "disk"]) c.statEls[k].textContent = h[k] == null ? "--" : `${pct(h[k])}%`;
   const soon = [["Disk", h.tte_disk_min], ["Memory", h.tte_memory_min]].filter(([, m]) => m != null).sort((a, b) => a[1] - b[1])[0];
@@ -501,8 +578,6 @@ function placeLabels() {
 const clock = new THREE.Clock();
 let intro = reduceMotion ? 1 : 0;
 let lastDraw = 0;
-const cloudLight = new THREE.Color("#dfe9f2");
-const cloudDark = new THREE.Color("#2b3644");
 const tmp = new THREE.Color();
 
 function weather(city, t, dt) {
@@ -512,7 +587,7 @@ function weather(city, t, dt) {
 
   // clouds: more puffs, bigger, darker and lower with more risk
   const visible = Math.round(5 + r * (CLOUD_PUFFS - 5));
-  tmp.copy(cloudLight).lerp(cloudDark, Math.min(1, r * 1.15));
+  tmp.copy(sky.cloudLight).lerp(sky.cloudDark, Math.min(1, r * 1.15));
   city.puffs.forEach((p, i) => {
     const u = p.userData;
     const on = i < visible;
@@ -561,8 +636,9 @@ function weather(city, t, dt) {
   // the city: lights on when fine, flickering on a warning, a blackout when down
   const down = city.status === "failing";
   const flicker = city.status === "at_risk" && !reduceMotion ? 0.75 + Math.random() * 0.35 : 1;
-  city.windows.emissiveIntensity += ((down ? 0.05 : 1.6 * flicker) - city.windows.emissiveIntensity) * Math.min(1, dt * 4);
-  city.glow.intensity = down ? 0.1 : 2.2 * flicker;
+  const lightsOn = mixNum("windows", sky.k); // street lights are on at night, hardly by day
+  city.windows.emissiveIntensity += ((down ? 0.05 : 1.6 * flicker * lightsOn) - city.windows.emissiveIntensity) * Math.min(1, dt * 4);
+  city.glow.intensity = down ? 0.1 : 2.2 * flicker * lightsOn;
   // the beacon on the tallest building blinks on a warning, flashes when down
   const blinking = !reduceMotion && (down || city.status === "at_risk");
   city.beacon.visible = !blinking || Math.floor(t / (down ? 0.3 : 0.7)) % 2 === 0;
@@ -584,6 +660,10 @@ function frame(now) {
     intro = Math.min(1, t / 2.4);
     const e = 1 - (1 - intro) ** 3;
     camera.position.lerpVectors(START, HOME.pos, e);
+  }
+  if (sky.k !== sky.target) { // a sunset or sunrise in progress
+    const step = dt / 1.6;
+    setSky(sky.k < sky.target ? Math.min(sky.target, sky.k + step) : Math.max(sky.target, sky.k - step));
   }
   const sweepAngle = reduceMotion ? 0.6 : (t * 0.9) % (Math.PI * 2); // one turn every ~7 s
   sweep.rotation.z = sweepAngle;
@@ -629,6 +709,7 @@ document.getElementById("scene-reset").addEventListener("click", () => {
   step();
 });
 
+setSky(sky.k);
 applyState();
 resize();
 root.dataset.scene = "ready"; // CSS switches the live view to the map

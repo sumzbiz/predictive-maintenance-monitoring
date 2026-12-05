@@ -335,6 +335,21 @@ function cell(text, cls) {
   return td;
 }
 
+// a weather symbol for each outcome in the incident history (the words stay next to it)
+const OUTCOME_ICONS = {
+  prevented: '<circle cx="8.5" cy="8" r="3"/><path d="M8.5 2.5v1.2M3 8h1.2M4.6 4.1l.9.9M12.4 4.1l-.9.9"/><path d="M9 19h8.5a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6 1.2A2.9 2.9 0 0 0 9 19z"/>',
+  failed_warned: '<path d="M7 15h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.4A3.4 3.4 0 0 0 7 15z"/><path d="M9 18l-1 2.5M13 18l-1 2.5M17 18l-1 2.5"/>',
+  failed_fixed: '<path d="M7 14h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.4A3.4 3.4 0 0 0 7 14z"/><path d="M12.5 13.5 10 18h3l-2 4"/>',
+  failed: '<path d="M7 14h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.4A3.4 3.4 0 0 0 7 14z"/><path d="M12.5 13.5 10 18h3l-2 4"/>',
+  no_failure: '<circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+  running: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6-5"/>',
+};
+function outcomeCell(outcome) {
+  const td = cell(OUTCOME_WORDS[outcome] || outcome, `badge badge--${outcome}`);
+  if (OUTCOME_ICONS[outcome]) td.firstChild.insertAdjacentHTML("afterbegin", `<svg class="badge__icon" viewBox="0 0 24 24" aria-hidden="true">${OUTCOME_ICONS[outcome]}</svg>`);
+  return td;
+}
+
 function renderHistory(list) {
   const body = $("#history-rows");
   body.replaceChildren();
@@ -354,7 +369,7 @@ function renderHistory(list) {
     else if (classic) old = "rang";
     tr.append(
       cell(when), cell(hostName(inc.host)), cell(PROBLEM_WORDS[inc.scenario] || inc.scenario),
-      cell(OUTCOME_WORDS[inc.outcome] || inc.outcome, `badge badge--${inc.outcome}`), cell(warning), cell(old),
+      outcomeCell(inc.outcome), cell(warning), cell(old),
     );
     body.append(tr);
   }
@@ -604,7 +619,7 @@ function syncDisplayControls() {
   const day = root.dataset.theme === "day";
   $("#theme-toggle").setAttribute("aria-pressed", String(day));
   $("#theme-label").textContent = day ? "Night mode" : "Day mode";
-  $("#theme-toggle").title = day ? "Switch to the dark monitor screens" : "Switch to the printed ECG-paper look (better on projectors)";
+  $("#theme-toggle").title = day ? "Switch to the map at night" : "Switch to the daylight map (better on projectors)";
   $("#size-toggle").setAttribute("aria-pressed", String(root.dataset.size === "large"));
   // 3D view: only offered when the computer can draw it (scene3d.js sets data-scene="ready")
   const canDo3d = root.dataset.webgl !== "no";

@@ -483,7 +483,8 @@ body.one-screen .events { max-height: none; }
 .history__table th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid var(--edge); font-size: 0.84rem; }
 .history__table td { padding: 9px 10px; border-bottom: 1px solid color-mix(in srgb, var(--edge) 60%, transparent); vertical-align: top; }
 .history__table td:first-child { font-family: var(--num); font-stretch: 75%; font-size: 1rem; white-space: nowrap; }
-.badge { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; gap: 5px; padding: 1px 9px 1px 6px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; white-space: nowrap; }
+.badge__icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .badge--prevented { background: color-mix(in srgb, var(--nominal) 16%, transparent); color: var(--nominal); }
 .badge--failed_warned, .badge--failed_fixed { background: color-mix(in srgb, var(--caution) 16%, transparent); color: var(--caution); }
 .badge--failed { background: color-mix(in srgb, var(--alarm) 16%, transparent); color: var(--alarm); }
@@ -501,7 +502,7 @@ body.one-screen .events { max-height: none; }
 .brain__signals ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
 .signal { display: grid; grid-template-columns: 1fr 160px; gap: 12px; align-items: center; font-size: 0.92rem; }
 .signal__bar { height: 8px; background: color-mix(in srgb, var(--edge) 70%, transparent); border-radius: 4px; overflow: hidden; }
-.signal__bar span { display: block; height: 100%; background: var(--ch-memory); border-radius: 4px; }
+.signal__bar span { display: block; height: 100%; background: linear-gradient(90deg, color-mix(in srgb, var(--ch-risk) 55%, transparent), var(--ch-risk)); border-radius: 4px; }
 .src { color: var(--muted); font-size: 0.8rem; margin: 12px 0 0; }
 
 /* ---------- "?" explanations ---------- */
@@ -610,6 +611,7 @@ body.one-screen .events { max-height: none; }
 .fc .visit { margin-left: 0; color: #eef4f8; border-color: rgb(238 244 248 / 30%); }
 .fc .visit:hover { border-color: #eef4f8; }
 .fc--learning .fc__num { color: #5b7386; }
+.fc[data-status="failing"] .fc__num { color: var(--sky); font-size: 2.6rem; font-weight: 400; }
 /* small map (phones, short screens): the cards keep the essentials */
 @container (max-width: 760px) {
   .fc { width: 150px; padding: 8px 9px; }
@@ -625,6 +627,38 @@ body.one-screen .events { max-height: none; }
 .scene__hud .ctl { color: #eef4f8; border-color: rgb(238 244 248 / 22%); background: rgb(8 22 36 / 65%); }
 .scene__hud .ctl:hover { border-color: #eef4f8; }
 .scene__hud .ctl:focus-visible, .fc .visit:focus-visible { outline: 2px solid #8fd8ff; outline-offset: 2px; }
+
+/* the map by day (scene3d.js switches the 3D scene itself): printed-map cards on a sunny map */
+:root[data-theme="day"][data-scene="ready"][data-view="3d"] .scene { background: #cfe2ef; }
+:root[data-theme="day"] .scene::after { background: radial-gradient(120% 95% at 50% 50%, transparent 62%, rgb(207 226 239 / 55%) 100%); }
+:root[data-theme="day"] .fc {
+  --sky: #0b6fa8; color: #0d2233;
+  background: rgb(255 255 255 / 82%); border-color: rgb(13 34 51 / 12%);
+  box-shadow: inset 0 1px 0 #fff, 0 18px 34px -22px rgb(13 34 51 / 55%);
+}
+:root[data-theme="day"] .fc[data-status="at_risk"] { --sky: #b05800; border-color: rgb(176 88 0 / 55%); }
+:root[data-theme="day"] .fc[data-status="failing"] { --sky: #c8102e; border-color: #c8102e; }
+:root[data-theme="day"] .fc__id { background: #0d2233; color: #fff; }
+:root[data-theme="day"] :is(.fc__pct, .fc__risklabel, .fc__stat dt) { color: #4c6476; }
+:root[data-theme="day"] .fc__outlook { color: #2b4456; }
+:root[data-theme="day"] .fc__outlook--soon { color: var(--sky); }
+:root[data-theme="day"] .fc__half { stroke: rgb(13 34 51 / 18%); }
+:root[data-theme="day"] .fc__line { stroke: color-mix(in srgb, var(--radar) 70%, #0d2233); }
+:root[data-theme="day"] .fc__stat--cpu { --c: #976500; }
+:root[data-theme="day"] .fc__stat--memory { --c: #057a66; }
+:root[data-theme="day"] .fc__stat--disk { --c: #6a44b3; }
+:root[data-theme="day"] .fc--learning .fc__num { color: #8299aa; }
+:root[data-theme="day"] .fc .visit { color: #0d2233; border-color: rgb(13 34 51 / 28%); }
+:root[data-theme="day"] .fc .visit:hover { border-color: #0d2233; }
+:root[data-theme="day"] .scene__leaders polyline { stroke: rgb(13 34 51 / 45%); }
+:root[data-theme="day"] .scene__leaders circle { fill: #0d2233; }
+:root[data-theme="day"] .scene__leaders [data-status="at_risk"] { stroke: #b05800; }
+:root[data-theme="day"] .scene__leaders circle[data-status="at_risk"] { fill: #b05800; }
+:root[data-theme="day"] .scene__leaders [data-status="failing"] { stroke: #c8102e; }
+:root[data-theme="day"] .scene__leaders circle[data-status="failing"] { fill: #c8102e; }
+:root[data-theme="day"] .scene__hud { color: #2b4456; }
+:root[data-theme="day"] .scene__hud .ctl { color: #0d2233; border-color: rgb(13 34 51 / 22%); background: rgb(255 255 255 / 75%); }
+:root[data-theme="day"] .scene__hud .ctl:focus-visible, :root[data-theme="day"] .fc .visit:focus-visible { outline-color: #0b6fa8; }
 
 /* =====================================================================================
    THE 3D LAYER: the whole page lies on a living weather map (skymap.js draws it).
@@ -782,8 +816,8 @@ main > section:not([hidden]) {
 .bar--classic { background: linear-gradient(180deg, color-mix(in srgb, var(--alarm) 80%, #fff), var(--alarm) 40%, color-mix(in srgb, var(--alarm) 65%, #000)); border-radius: 3px; box-shadow: 0 8px 12px -6px color-mix(in srgb, var(--alarm) 55%, transparent); }
 .signal__bar { height: 10px; overflow: visible; box-shadow: inset 0 1px 2px rgb(0 0 0 / 55%); }
 .signal__bar span {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--ch-memory) 70%, #fff), var(--ch-memory) 45%, color-mix(in srgb, var(--ch-memory) 60%, #000));
-  box-shadow: 0 0 calc(var(--glow) * 10px) color-mix(in srgb, var(--ch-memory) 45%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ch-risk) 70%, #fff), var(--ch-risk) 45%, color-mix(in srgb, var(--ch-risk) 60%, #000));
+  box-shadow: 0 0 calc(var(--glow) * 10px) color-mix(in srgb, var(--ch-risk) 45%, transparent);
 }
 
 /* incident history: every test is a slab */
@@ -833,6 +867,7 @@ main > section:not([hidden]) {
   padding: 1px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #eef4f8;
   background: rgb(8 22 36 / 70%); border: 1px solid rgb(143 216 255 / 45%);
 }
+:root[data-theme="day"] .core-label { color: #0d2233; background: rgb(255 255 255 / 80%); border-color: rgb(11 111 168 / 45%); }
 
 /* the guided tour card and pop-ups are glass too */
 :root[data-sky="ready"] .tour__card { background: var(--glass); backdrop-filter: blur(16px) saturate(1.25); }
