@@ -4,6 +4,7 @@ Hosts: `cliens` (the live site, fixed through AWS SSM) and `cliens-local` (the t
 this PC, fixed through the Docker API)."""
 
 import json
+import sys
 
 import httpx
 import pytest
@@ -204,6 +205,26 @@ def test_ssm_executor_reports_failures_and_unknown_hosts(monkeypatch):
     assert not ex.run("restart_web", "cliens").ok
     unknown = ex.run("restart_web", "nowhere")  # no EC2 lookup in tests -> KeyError
     assert not unknown.ok and "KeyError" in unknown.detail
+
+
+def test_ssm_executor_needs_no_aws_settings_until_a_fix_runs(monkeypatch):
+    """The service must start without AWS settings (CI has no region): the clients are only
+    created by the first real fix, and an AWS error there is a failed fix, not a crash."""
+    created = []
+
+    class NoRegionBoto3:
+        @staticmethod
+        def client(service, region_name=None):
+            created.append(service)
+            raise RuntimeError("You must specify a region.")  # like botocore's NoRegionError
+
+    monkeypatch.setitem(sys.modules, "boto3", NoRegionBoto3)
+    routed = executors.make_routed_executor("none", "cliens=cliens-ssm")
+    assert created == []  # building the executors touched no AWS client
+    assert routed.describe("restart_web", "cliens").endswith("restart web")
+    result = routed.run("restart_web", "cliens")
+    assert not result.ok and "specify a region" in result.detail
+    assert created == ["ssm"]
 
 
 # ---- executors per host, routing, forced dry-run ---------------------------------
