@@ -606,6 +606,14 @@ function syncDisplayControls() {
   $("#theme-label").textContent = day ? "Night mode" : "Day mode";
   $("#theme-toggle").title = day ? "Switch to the dark monitor screens" : "Switch to the printed ECG-paper look (better on projectors)";
   $("#size-toggle").setAttribute("aria-pressed", String(root.dataset.size === "large"));
+  // 3D view: only offered when the computer can draw it (scene3d.js sets data-scene="ready")
+  const canDo3d = root.dataset.webgl !== "no";
+  $("#view-toggle").hidden = !canDo3d;
+  $("#view-toggle").setAttribute("aria-pressed", String(root.dataset.view === "3d"));
+}
+function is3d() {
+  const root = document.documentElement;
+  return root.dataset.view === "3d" && root.dataset.scene === "ready";
 }
 function setupDisplay() {
   const root = document.documentElement;
@@ -614,6 +622,13 @@ function setupDisplay() {
     remember("pmims-theme", root.dataset.theme);
     syncDisplayControls();
   });
+  $("#view-toggle").addEventListener("click", () => {
+    root.dataset.view = root.dataset.view === "3d" ? "flat" : "3d";
+    remember("pmims-view", root.dataset.view);
+    syncDisplayControls();
+    if (tour.open) placeTour();
+  });
+  document.addEventListener("pmims:view", syncDisplayControls);
   $("#size-toggle").addEventListener("click", () => {
     if (root.dataset.size === "large") delete root.dataset.size;
     else root.dataset.size = "large";
@@ -686,9 +701,9 @@ function setupTips() {
 // ---------- guided tour ----------
 const TOUR = [
   { tab: "live", target: "#srv-cliens", title: "The live website",
-    text: "The real CLIENS website on AWS, shown like a patient monitor. The big number is the AI's chance that it fails in the next 30 minutes; the lines under it are CPU, memory and disk over the last half hour. The Open website button opens the real site in a new tab. The bar on top lights amber for a warning and flashes red when the site is down. It is only watched, never tested." },
+    text: "The real CLIENS website on AWS (LIVE). Its screen shows the big number, the AI's chance that the site fails in the next 30 minutes, and under it CPU, memory and disk over the last half hour. In the 3D view the rack's lights, beacon and floor glow turn amber for a warning and flash red when the site is down; in the flat view the bar on top of the monitor does the same. Open website opens the real site in a new tab. It is only watched, never tested." },
   { tab: "live", target: "#srv-cliens-local", title: "The test copy",
-    text: "A production copy of the same site on this PC, sized like the real server. Every failure test runs here, so the live site is never put at risk." },
+    text: "COPY is a production copy of the same site on this PC, sized like the real server. Every failure test runs here, so the live site is never put at risk. The 3D view button at the bottom right switches between the server room and the flat monitors." },
   { tab: "live", target: "#pipeline", title: "The pipeline",
     text: "How the system works in five steps, from measuring to fixing. The lit step shows where the system is right now." },
   { tab: "live", target: "#log", title: "The mission log",
@@ -702,9 +717,12 @@ const TOUR = [
 ];
 const tour = { open: false, index: 0, returnFocus: null };
 
+function tourTarget(step) {
+  return is3d() && step.target.startsWith("#srv-") ? "#scene" : step.target;
+}
 function placeTour() {
   const step = TOUR[tour.index];
-  const el = $(step.target);
+  const el = $(tourTarget(step));
   if (!el) return;
   const r = el.getBoundingClientRect();
   const pad = 8;
@@ -742,7 +760,7 @@ function showTourStep(i) {
   $("#tour-text").textContent = step.text;
   $("#tour-back").disabled = i === 0;
   $("#tour-next").textContent = i === TOUR.length - 1 ? "Done" : "Next";
-  const el = $(step.target);
+  const el = $(tourTarget(step));
   if (el && el.getBoundingClientRect().bottom > window.innerHeight) el.scrollIntoView({ block: "start" });
   requestAnimationFrame(placeTour);
   $("#tour-next").focus();
@@ -791,6 +809,9 @@ async function refreshState() {
     if (!s.ready) return;
     renderHeader(s);
     for (const h of s.hosts) renderBoard(h);
+    // the 3D view (scene3d.js) draws from the same snapshot
+    window.PMIMS_STATE = s;
+    document.dispatchEvent(new CustomEvent("pmims:state", { detail: s }));
     renderSteps(s.stage);
     renderIncident(s.incident, s.time);
     renderHistory(s.history);
@@ -813,6 +834,8 @@ async function refreshHistory() {
   try {
     history = await getJSON("/api/history");
     for (const [id, el] of boards) renderTraces(el, id);
+    window.PMIMS_HISTORY = history;
+    document.dispatchEvent(new CustomEvent("pmims:history", { detail: history }));
   } catch (_) { /* keep the old trace */ }
 }
 
