@@ -191,9 +191,16 @@ main { padding: 12px 20px; }
   body.one-screen .live-grid--3 .scenario__what { display: none; }
   body.one-screen .other-tab { height: 100%; overflow-y: auto; }
 }
+/* very short screens (a laptop with a browser toolbar): the incident keeps its headline,
+   T+ timeline and first sentence; the comparison line is in the Results tab anyway */
+@media (min-width: 1200px) and (max-height: 680px) {
+  body.one-screen .incident__classic { display: none; }
+}
 @media (min-width: 1200px) and (max-height: 760px) {
   body.one-screen .console__intro { display: none; }
   body.one-screen .incident__meta { display: none; }
+  body.one-screen .pipeline { padding-block: 2px; }
+  body.one-screen .live-grid { gap: 8px; }
   /* large text on a short screen does not fit: let the page scroll instead of cutting it */
   :root[data-size="large"] body.one-screen main { overflow-y: auto; }
 }
