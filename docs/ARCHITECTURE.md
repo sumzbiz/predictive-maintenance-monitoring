@@ -167,7 +167,8 @@ MLflow every 5 minutes.
 * Secrets: `.env` and `~/.config/pmims/` only; gitleaks on every commit and push; `*_file`
   secrets in Alertmanager.
 * CI: hadolint, Trivy (blocks images with fixable CRITICAL/HIGH CVEs, action pinned to a SHA),
-  promtool/amtool, terraform validate + Checkov.
+  promtool/amtool. (Terraform validate + Checkov ran on PMIMS's own Terraform until it was
+  removed on 2026-12-05; the CLIENS site's Terraform lives in its own repository.)
 
 ## 9. Deploying
 
