@@ -38,6 +38,34 @@ POLL_SECONDS = float(os.getenv("POLL_SECONDS", "3"))
 HOSTS = [h for h in os.getenv("HOSTS", "cliens,cliens-local").split(",") if h]
 WORKDIR = Path(os.getenv("WORKDIR", "/work"))
 HERE = Path(__file__).parent
+# Where a person opens each site in the browser ("Open website" on its monitor). The copy is
+# served by its own web server on this PC; the live site's address is read from the outside
+# checks file that `make targets` writes from CLIENS's Terraform output, so it follows the site.
+COPY_SITE_URL = os.getenv("COPY_SITE_URL", "http://localhost/")
+LIVE_PROBE_FILE = WORKDIR / "monitoring" / "prometheus" / "targets" / "live-probe.json"
+
+
+def _web_address(url) -> str | None:
+    """Only a plain http(s) address may become a link on the page."""
+    if not isinstance(url, str):
+        return None
+    url = url.strip()
+    return url if url.startswith(("http://", "https://")) and " " not in url else None
+
+
+def site_urls(live_probe_file: Path = LIVE_PROBE_FILE, copy_url: str = COPY_SITE_URL) -> dict:
+    """{host: address to open} for the live site and its copy (None when unknown)."""
+    live = None
+    try:
+        groups = json.loads(live_probe_file.read_text(encoding="utf-8"))
+        for group in groups:
+            if group.get("labels", {}).get("host") == "cliens" and group.get("targets"):
+                live = _web_address(group["targets"][0])  # the home page check
+                break
+    except (OSError, ValueError, AttributeError, TypeError):
+        live = None  # not written yet (make targets) or the site was destroyed
+    return {"cliens": live, "cliens-local": _web_address(copy_url)}
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("control_room")
@@ -181,12 +209,14 @@ class Collector:
         actions = [r for r in actions if r.get("alertname") not in story.BOOKKEEPING_ALERTS]
 
         hosts = {}
+        urls = site_urls()
         for host in HOSTS:
             m = host_metrics(values, host, predictions.get(host, {}))
             mine = [a for a in alerts if a["host"] == host]
             m["status"], m["reason"] = story.host_status(m, mine)
             m["name"] = story.host_name(host)
             m["id"] = host
+            m["url"] = urls.get(host)
             m["last_fix"] = recent_fix(actions, host, now)
             hosts[host] = m
 
