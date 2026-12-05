@@ -561,3 +561,7 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   because CLIENS models keep their report in `data/eval/<version>-cliens/`. Fixed + tested.
 - Checked in the browser: night and day mode, every tab, the tour, large text on a 640 px high
   screen (it now scrolls instead of cutting), a phone-width layout, warning and failure looks.
+- Then (owner request): an **Open website** button on each monitor. The live site's address is
+  read from `monitoring/prometheus/targets/live-probe.json` (written by `make targets` from
+  CLIENS's Terraform output, so it follows the site; hidden after `make destroy`); the copy's is
+  `COPY_SITE_URL` (default `http://localhost/`). Only http(s) addresses become links (tested).

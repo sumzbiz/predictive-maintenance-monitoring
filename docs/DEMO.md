@@ -21,7 +21,7 @@ curl -s localhost:8010/health   # models_loaded: true, model 20261202-020451 (v4
 
 | Time | Do | Say |
 |---|---|---|
-| 0:00 | Point at the two monitors: **LIVE** (CLIENS website) and **COPY** (CLIENS test copy) | "This works like a patient monitor in a hospital, but for websites. This is a real website on AWS, and an exact copy of it on this laptop, sized like the real server. The big number is the AI's chance that the site fails in the next 30 minutes; the lines are CPU, memory and disk over the last half hour." |
+| 0:00 | Point at the two monitors: **LIVE** (CLIENS website) and **COPY** (CLIENS test copy); **Open website** shows either site in a new tab | "This works like a patient monitor in a hospital, but for websites. This is a real website on AWS, and an exact copy of it on this laptop, sized like the real server. The big number is the AI's chance that the site fails in the next 30 minutes; the lines are CPU, memory and disk over the last half hour." |
 | 0:30 | **Test console** → **Memory leak** → Start | "I make the copy's API leak memory, the way real services do. Tests only ever run on the copy: the live site cannot be selected." |
 | 2:00 | The copy's blue memory line climbs; the countdown "Memory full in …" appears at the bottom of its monitor | "The trend forecast already says when the memory will run out." |
 | 4:00 | COPY's alarm bar lights amber and it says **Warning**; the log says **AI predicts a memory leak … (NN % sure)** | "That is the early warning, minutes before the crash. The same message goes to Slack with the reason, confidence and a suggested action." |
