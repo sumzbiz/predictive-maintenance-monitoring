@@ -1,8 +1,10 @@
 # -----------------------------------------------------------------------------
-# PMIMS - Terraform remote-state bootstrap (run ONCE: `make tf-bootstrap`).
+# PMIMS - Terraform remote-state bootstrap (LEFTOVER: kept only so it can be removed).
 #
-# Creates the S3 bucket that stores the Terraform state of envs/dev and the DynamoDB table
-# that locks it, so two `terraform apply` runs can never overwrite each other's state.
+# Created the S3 bucket that stored the state of PMIMS's own AWS environment (envs/dev: the
+# two simulated targets + a monitoring server, removed on 2026-12-05; code at git tag
+# lab-final) and the DynamoDB table that locked it. The bucket and table still exist (free
+# tier); `make destroy-bootstrap` deletes them. CLIENS has its own Terraform (Cliens-main).
 # This folder itself keeps a LOCAL state file (chicken-and-egg: the bucket does not exist yet);
 # that file is gitignored (*.tfstate*).
 # -----------------------------------------------------------------------------

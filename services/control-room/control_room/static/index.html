@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PMIMS Mission Control</title>
-  <meta name="description" content="Live view of the predictive maintenance system: AI warnings before server failures, and automatic fixes.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2306101F'/%3E%3Cpath d='M6 21a10 10 0 0 1 20 0' fill='none' stroke='%23FF6A13' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M16 21l6-8' stroke='%23EEF3FB' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <title>PMIMS Mission Control - CLIENS</title>
+  <meta name="description" content="Live view of PMIMS watching the CLIENS website: AI warnings before failures, and automatic fixes.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23030506'/%3E%3Cpath d='M3 18h7l3-9 5 15 3-6h8' fill='none' stroke='%233DF2A0' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <script>
     // Theme + text size before the first paint (no flash): saved choice, else the OS setting.
     (function () {
@@ -16,79 +16,58 @@
       if (size) root.dataset.size = size;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=12">
+  <link rel="stylesheet" href="/static/style.css?v=19">
 </head>
 <body class="one-screen">
   <a class="skip" href="#panel-live">Skip to the live view</a>
 
+  <!-- Design: a bedside patient monitor for websites. Each site is a "bed" with four live
+       channels (failure risk, CPU, memory, disk); the alarm bar on top of a screen lights up
+       when the AI warns - like a hospital early-warning score, before the collapse. -->
   <header class="topbar">
-    <div class="mission">
-      <svg class="mission__mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 22a11 11 0 0 1 22 0" /><path d="M16 22 23 13" stroke="currentColor" /></svg>
+    <div class="brand">
+      <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 18h7l3-9 5 15 3-6h8" /></svg>
       <div>
-        <h1 class="mission__title"><b>PMIMS</b> Mission Control</h1>
-        <p class="mission__tag">Predicting server failures before they happen</p>
+        <h1 class="brand__title">PMIMS <span>Mission Control</span></h1>
+        <p class="brand__tag">Watching the CLIENS website for failures before they happen</p>
       </div>
     </div>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button class="tab" role="tab" id="tab-live" aria-controls="panel-live" aria-selected="true" data-tab="live">Live</button>
+      <button class="tab" role="tab" id="tab-results" aria-controls="panel-results" aria-selected="false" tabindex="-1" data-tab="results">Results</button>
+      <button class="tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1" data-tab="history">Incident history</button>
+      <button class="tab" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="false" tabindex="-1" data-tab="ai">The AI</button>
+    </nav>
     <p class="verdict" id="verdict" data-status="unknown" aria-live="polite">
       <span class="light" aria-hidden="true"></span><span id="verdict-text">Connecting to the system...</span>
     </p>
     <div class="clocks">
       <span class="live" id="live" data-state="stale"><span class="live__dot" aria-hidden="true"></span><span id="live-text">Connecting</span></span>
-      <span class="clock"><span class="clock__zone">UTC</span><span class="clock__time" id="clock-utc">--:--:--</span></span>
-      <span class="clock"><span class="clock__zone">LOCAL</span><span class="clock__time" id="clock-local">--:--:--</span></span>
+      <span class="clock"><span class="clock__time" id="clock-local">--:--:--</span><span class="clock__zone">local</span></span>
+      <span class="clock"><span class="clock__time" id="clock-utc">--:--:--</span><span class="clock__zone">UTC</span></span>
     </div>
   </header>
-
-  <nav class="nav" aria-label="Views">
-    <div class="tabs" role="tablist" aria-label="Views">
-      <button class="tab" role="tab" id="tab-live" aria-controls="panel-live" aria-selected="true" data-tab="live">Live</button>
-      <button class="tab" role="tab" id="tab-results" aria-controls="panel-results" aria-selected="false" tabindex="-1" data-tab="results">Results</button>
-      <button class="tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1" data-tab="history">Incident history</button>
-      <button class="tab" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="false" tabindex="-1" data-tab="ai">The AI</button>
-    </div>
-    <div class="controls" role="group" aria-label="Display">
-      <span class="chip" id="chip-model" title="The trained AI model the system is using right now">AI model: loading</span>
-      <span class="chip" id="chip-mode" title="Safe test mode: the auto-fix only writes down what it would do">Auto-fix: loading</span>
-      <button class="ctl ctl--tour" id="tour-start" type="button">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1M8 11.3v.1" /></svg>Show me around
-      </button>
-      <button class="ctl" id="theme-toggle" type="button" aria-pressed="false">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" /><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" /></svg><span id="theme-label">Day mode</span>
-      </button>
-      <button class="ctl" id="size-toggle" type="button" aria-pressed="false">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13 5.5 3 9 13M3.2 9.6h4.6M10.5 13l2.2-6 2.2 6M11.2 11h3" /></svg>Large text
-      </button>
-    </div>
-  </nav>
 
   <main>
     <!-- ================= LIVE (one screen) ================= -->
     <section class="live-grid" id="panel-live" role="tabpanel" aria-labelledby="tab-live">
-      <div class="panel pipeline" id="pipeline">
-        <h2 class="panel__title">Pipeline
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="How the system works, in five steps: servers run, data is collected every 15 seconds, the AI recognises the build-up of a failure, a warning goes out if the risk stays high for 2 minutes, and a safe pre-approved fix is applied and written down. The lit step is where the system is right now.">?</button>
+      <div class="pipeline" id="pipeline">
+        <h2 class="pipeline__title">How it works
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="How the system works, in five steps: the website runs, data is collected every 15 seconds, the AI recognises the build-up of a failure, a warning goes out if the risk stays high for 2 minutes, and a safe pre-approved fix is applied and written down. The lit step is where the system is right now.">?</button>
         </h2>
         <ol class="steps" id="steps">
-          <li class="step" data-step="1" title="Two servers host a web app with real traffic."><span class="step__n">1</span>Servers run</li>
-          <li class="step" data-step="2" title="CPU, memory, disk and app health, every 15 seconds."><span class="step__n">2</span>Data collected</li>
+          <li class="step" data-step="1" title="The CLIENS website runs on AWS, and its test copy on this PC."><span class="step__n">1</span>Site runs</li>
+          <li class="step" data-step="2" title="CPU, memory, disk, API health and outside checks, every 15 seconds."><span class="step__n">2</span>Data collected</li>
           <li class="step" data-step="3" title="It recognises the build-up of a failure in the last 15 minutes."><span class="step__n">3</span>AI spots trouble</li>
           <li class="step" data-step="4" title="If the risk stays high for 2 minutes, the team is warned."><span class="step__n">4</span>Early warning</li>
           <li class="step" data-step="5" title="A safe, pre-approved fix is applied, and written down."><span class="step__n">5</span>Auto-fix</li>
         </ol>
       </div>
 
-      <!-- server status boards are inserted here by app.js (#srv-target-1, #srv-target-2) -->
-
-      <section class="panel log" id="log" aria-labelledby="log-title">
-        <h2 class="panel__title" id="log-title">Mission log
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Every warning and every fix, written as a sentence the moment it happens. Newest at the top.">?</button>
-        </h2>
-        <ol class="events" id="events" aria-live="polite"></ol>
-        <p class="empty" id="events-empty">Nothing has happened yet. Start a test to see the AI react.</p>
-      </section>
+      <!-- the two monitors are inserted here by app.js (#srv-cliens, #srv-cliens-local) -->
 
       <section class="panel incident" id="incident" data-outcome="running" aria-labelledby="incident-title">
-        <div>
+        <div class="incident__story">
           <h2 class="panel__title" id="incident-title">Latest incident
             <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Built from what really happened: when the fault started (recorded by the test tool), when the AI warned and when the fix ran (alert history and fix log). T+ is the time since the problem began.">?</button>
           </h2>
@@ -102,30 +81,38 @@
 
       <section class="panel console" id="console" aria-labelledby="console-title">
         <h2 class="panel__title" id="console-title">Test console
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="This causes a real problem on a simulated server in this lab, slowly, like a real incident. It cannot touch anything else, and Stop removes it at any time. Test runs are kept out of the AI's training data.">?</button>
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="This causes a real problem on the CLIENS test copy on this PC - never on the live website. A leak or an overload builds up slowly, like a real incident; a crash or a website outage happens suddenly. Stop removes it at any time. Test runs are kept out of the AI's training data.">?</button>
         </h2>
         <div id="console-idle">
-          <p class="console__intro">Cause a problem on purpose and watch the AI warn before the server breaks.</p>
-          <fieldset class="targets" id="targets"><legend>Server</legend></fieldset>
+          <p class="console__intro">Cause a real problem on the test copy, then watch the AI warn before it breaks, or the auto-fix repair it.</p>
+          <fieldset class="targets" id="targets"><legend>Runs on</legend></fieldset>
           <div class="scenarios" id="scenarios"></div>
         </div>
         <div class="running" id="running" hidden>
           <p class="running__text" id="running-text"></p>
           <div class="progress" role="progressbar" aria-label="Test progress" aria-valuemin="0" aria-valuemax="100" id="progress"><span id="progress-bar"></span></div>
           <div class="running__row">
-            <p class="running__hint">Watch the server board: its risk should rise within a few minutes.</p>
+            <p class="running__hint" id="running-hint">Watch the test copy's monitor: its risk should rise within a few minutes.</p>
             <button class="btn-stop" id="stop" type="button">Stop test</button>
           </div>
         </div>
         <p class="notice" id="demo-notice" role="status"></p>
       </section>
+
+      <section class="panel log" id="log" aria-labelledby="log-title">
+        <h2 class="panel__title" id="log-title">Mission log
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Every warning and every fix, written as a sentence the moment it happens. Newest at the top.">?</button>
+        </h2>
+        <ol class="events" id="events" aria-live="polite"></ol>
+        <p class="empty" id="events-empty">Quiet so far. Start a test to see the AI react.</p>
+      </section>
     </section>
 
     <!-- ================= RESULTS ================= -->
     <section class="other-tab" id="panel-results" role="tabpanel" aria-labelledby="tab-results" hidden>
-      <div class="panel">
+      <div class="panel paper">
         <h2 class="panel__title">Measured results
-          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Measured on real cloud servers (AWS) and in this lab. Every number here also appears in docs/RESULTS.md, and a test checks that.">?</button>
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Measured on the CLIENS website and its test copy. Every number here also appears in docs/RESULTS.md, and a test checks that.">?</button>
         </h2>
         <p class="results__lead" id="results-lead"></p>
         <figure class="lead-chart">
@@ -142,11 +129,11 @@
 
     <!-- ================= INCIDENT HISTORY ================= -->
     <section class="other-tab" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
-      <div class="panel">
+      <div class="panel paper">
         <h2 class="panel__title">Incident history <span class="sub">every recorded test, newest first</span></h2>
         <table class="history__table">
           <thead>
-            <tr><th scope="col">When</th><th scope="col">Server</th><th scope="col">Problem</th><th scope="col">Outcome</th><th scope="col">AI warning</th><th scope="col">Old-style alarm</th></tr>
+            <tr><th scope="col">When</th><th scope="col">Where</th><th scope="col">Problem</th><th scope="col">Outcome</th><th scope="col">AI warning</th><th scope="col">Old-style alarm</th></tr>
           </thead>
           <tbody id="history-rows"></tbody>
         </table>
@@ -156,7 +143,7 @@
 
     <!-- ================= THE AI ================= -->
     <section class="other-tab" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
-      <div class="panel">
+      <div class="panel paper">
         <h2 class="panel__title">Inside the AI
           <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="These numbers come from the model's own test report, written when it was trained. It was tested on recordings it had never seen, so they show how it behaves on new data.">?</button>
         </h2>
@@ -173,8 +160,28 @@
     </section>
   </main>
 
-  <footer class="foot">
-    For engineers: <a href="http://localhost:3000" target="_blank" rel="noopener">Grafana dashboards</a>, <a href="http://localhost:9090/alerts" target="_blank" rel="noopener">Prometheus alerts</a>, <a href="http://localhost:5000" target="_blank" rel="noopener">MLflow models</a>.
+  <!-- system bar: what is running, links for engineers, display settings -->
+  <footer class="sysbar">
+    <div class="sysbar__state">
+      <span class="chip" id="chip-model" title="The trained AI model the system is using right now">AI model: loading</span>
+      <span class="chip" id="chip-mode" title="Safe test mode: the auto-fix only writes down what it would do">Auto-fix: loading</span>
+      <span class="sysbar__links">For engineers:
+        <a href="http://localhost:3000" target="_blank" rel="noopener">Grafana</a>
+        <a href="http://localhost:9090/alerts" target="_blank" rel="noopener">Prometheus</a>
+        <a href="http://localhost:5000" target="_blank" rel="noopener">MLflow</a>
+      </span>
+    </div>
+    <div class="controls" role="group" aria-label="Display">
+      <button class="ctl ctl--tour" id="tour-start" type="button">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1M8 11.3v.1" /></svg>Show me around
+      </button>
+      <button class="ctl" id="theme-toggle" type="button" aria-pressed="false">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" /><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" /></svg><span id="theme-label">Day mode</span>
+      </button>
+      <button class="ctl" id="size-toggle" type="button" aria-pressed="false">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13 5.5 3 9 13M3.2 9.6h4.6M10.5 13l2.2-6 2.2 6M11.2 11h3" /></svg>Large text
+      </button>
+    </div>
   </footer>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
@@ -193,51 +200,70 @@
     </div>
   </div>
 
+  <!-- one monitor per site: an alarm bar, a status line, then four live channels -->
   <template id="server-template">
-    <article class="panel srv" data-status="unknown">
+    <article class="srv" data-status="unknown">
+      <div class="srv__alarm" aria-hidden="true"></div>
       <header class="srv__head">
         <h2 class="srv__id"></h2>
-        <span class="srv__name"></span>
+        <div class="srv__who">
+          <span class="srv__name"></span>
+          <span class="srv__reason"></span>
+        </div>
         <span class="pill"><span class="light" aria-hidden="true"></span><span class="pill__word"></span></span>
       </header>
-      <p class="srv__reason"></p>
-      <p class="fixchip" hidden><span aria-hidden="true">🛠️</span> <span class="fixchip__text"></span></p>
-      <div class="srv__main">
-        <div>
-          <span class="readout__label">Chance of failure, next 30 min
-            <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="The AI's estimate that this server fails within the next 30 minutes. If it stays above 50 % (the white mark) for 2 minutes, a warning goes out.">?</button>
-          </span>
-          <p class="readout__value risk" role="img"><span class="risk__num">--</span><span class="risk__unit">%</span></p>
+      <p class="fixchip" hidden><span class="fixchip__text"></span></p>
+      <div class="ch ch--risk" data-ch="risk">
+        <span class="ch__label">Failure risk
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="The AI's estimate that this site fails within the next 30 minutes, drawn over the last 30 minutes. If it stays above the dashed line (50 %) for 2 minutes, a warning goes out.">?</button>
+          <small>next 30 min</small>
+        </span>
+        <div class="ch__wave">
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true">
+            <line class="ch__threshold" x1="0" y1="50" x2="300" y2="50" />
+            <path class="ch__area" d="" />
+            <polyline class="ch__line" points="" />
+          </svg>
+          <span class="ch__now" aria-hidden="true"></span>
         </div>
-        <div>
-          <span class="readout__label"><span class="clock__label">Forecast</span>
-            <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="A trend forecast: if the disk or memory keeps filling at its current speed, this is when it would be full. The clock counts down live when it is less than an hour.">?</button>
-          </span>
-          <p class="readout__value clock__value">--</p>
+        <p class="ch__value risk" role="img"><span class="risk__num">--</span><span class="ch__unit">%</span></p>
+        <p class="likely"></p>
+      </div>
+      <div class="ch" data-ch="cpu">
+        <span class="ch__label">CPU</span>
+        <div class="ch__wave">
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true"><polyline class="ch__line" points="" /></svg>
+          <span class="ch__now" aria-hidden="true"></span>
         </div>
+        <p class="ch__value"><span class="ch__num">--</span><span class="ch__unit">%</span></p>
       </div>
-      <div>
-        <div class="seg" aria-hidden="true"></div>
-        <div class="seg-scale" aria-hidden="true"><span>0</span><span>50</span><span>100</span></div>
+      <div class="ch" data-ch="memory">
+        <span class="ch__label">Memory</span>
+        <div class="ch__wave">
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true"><polyline class="ch__line" points="" /></svg>
+          <span class="ch__now" aria-hidden="true"></span>
+        </div>
+        <p class="ch__value"><span class="ch__num">--</span><span class="ch__unit">%</span></p>
       </div>
-      <p class="likely"></p>
-      <div class="telemetry">
-        <div class="tm" data-key="cpu"><span class="tm__name">CPU</span><span class="tm__bar"><span></span><i></i></span><span class="tm__val"></span></div>
-        <div class="tm" data-key="memory"><span class="tm__name">Memory</span><span class="tm__bar"><span></span><i></i></span><span class="tm__val"></span></div>
-        <div class="tm" data-key="disk"><span class="tm__name">Disk</span><span class="tm__bar"><span></span><i></i></span><span class="tm__val"></span></div>
+      <div class="ch" data-ch="disk">
+        <span class="ch__label">Disk</span>
+        <div class="ch__wave">
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true"><polyline class="ch__line" points="" /></svg>
+          <span class="ch__now" aria-hidden="true"></span>
+        </div>
+        <p class="ch__value"><span class="ch__num">--</span><span class="ch__unit">%</span></p>
       </div>
-      <figure class="trace">
-        <svg viewBox="0 0 300 60" preserveAspectRatio="none" aria-hidden="true">
-          <title>Risk over the last 30 minutes</title>
-          <line class="trace__threshold" x1="0" y1="30" x2="300" y2="30" />
-          <polyline class="trace__line" points="" />
-        </svg>
-        <figcaption>Risk over the last 30 minutes (dashed line: warning level)</figcaption>
-      </figure>
-      <p class="srv__foot"></p>
+      <footer class="srv__foot">
+        <span class="forecast">
+          <span class="clock__label">Forecast</span>
+          <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="A trend forecast: if the disk or memory keeps filling at its current speed, this is when it would be full. The clock counts down live when it is less than an hour.">?</button>
+          <b class="clock__value">--</b>
+        </span>
+        <span class="srv__app"></span>
+      </footer>
     </article>
   </template>
 
-  <script src="/static/app.js?v=12" defer></script>
+  <script src="/static/app.js?v=19" defer></script>
 </body>
 </html>

@@ -2,8 +2,9 @@
 # They prove the "2+ evaluations" requirement (nothing fires before `for:` has elapsed) and that
 # the labels/annotations the remediation service and the notifications rely on are rendered.
 rule_files:
-  - ../rules/common/predictive.yml
-  - ../rules/common/classic.yml
+  - ../rules/predictive.yml
+  - ../rules/classic.yml
+  - ../rules/cliens-alerts.yml
 
 evaluation_interval: 30s
 
@@ -11,11 +12,11 @@ tests:
   - name: classifier alert fires after 2 minutes, with the most likely failure type
     interval: 30s
     input_series:
-      - series: 'pmims_failure_probability{host="target-1",failure_type="any"}'
+      - series: 'pmims_failure_probability{host="cliens-local",failure_type="any"}'
         values: "0.2 0.2 0.7x12"
-      - series: 'pmims_failure_probability{host="target-1",failure_type="disk_fill"}'
+      - series: 'pmims_failure_probability{host="cliens-local",failure_type="disk_fill"}'
         values: "0.1 0.1 0.6x12"
-      - series: 'pmims_failure_probability{host="target-1",failure_type="cpu_spike"}'
+      - series: 'pmims_failure_probability{host="cliens-local",failure_type="cpu_spike"}'
         values: "0.1 0.1 0.1x12"
     alert_rule_test:
       - eval_time: 2m # condition true since 1m -> still pending
@@ -27,10 +28,10 @@ tests:
           - exp_labels:
               severity: warning
               kind: predictive
-              host: target-1
+              host: cliens-local
               failure_type: disk_fill
             exp_annotations:
-              summary: "target-1: disk_fill predicted within 30 minutes"
+              summary: "cliens-local: disk_fill predicted within 30 minutes"
               confidence: "70%"
               reason: "The failure classifier recognises the build-up pattern of disk_fill in the last 15 minutes of metrics (most likely type: 60%)."
               predicted_time: "within 30 minutes"
@@ -39,9 +40,9 @@ tests:
   - name: a short spike does not fire (false-alarm protection)
     interval: 30s
     input_series:
-      - series: 'pmims_failure_probability{host="target-2",failure_type="any"}'
+      - series: 'pmims_failure_probability{host="cliens",failure_type="any"}'
         values: "0.1 0.9 0.9 0.9 0.1x10"
-      - series: 'pmims_failure_probability{host="target-2",failure_type="memory_leak"}'
+      - series: 'pmims_failure_probability{host="cliens",failure_type="memory_leak"}'
         values: "0.1 0.9 0.9 0.9 0.1x10"
     alert_rule_test:
       - eval_time: 5m
@@ -51,7 +52,7 @@ tests:
   - name: forecast alert with the remaining time in the message
     interval: 30s
     input_series:
-      - series: 'pmims_time_to_exhaustion_hours{host="target-2",resource="memory"}'
+      - series: 'pmims_time_to_exhaustion_hours{host="cliens",resource="memory"}'
         values: "168 168 0.5x12"
     alert_rule_test:
       - eval_time: 4m
@@ -60,11 +61,11 @@ tests:
           - exp_labels:
               severity: warning
               kind: predictive
-              host: target-2
+              host: cliens
               resource: memory
               failure_type: memory_leak
             exp_annotations:
-              summary: "target-2: memory will reach 95 % in 30m 0s"
+              summary: "cliens: memory will reach 95 % in 30m 0s"
               confidence: "trend forecast (Holt)"
               reason: "The memory usage trend of the last 30 minutes reaches the critical level (95 %) in 30m 0s."
               predicted_time: "in 30m 0s"
@@ -73,7 +74,7 @@ tests:
   - name: reactive disk alert (the baseline) fires only once the disk IS full
     interval: 30s
     input_series:
-      - series: 'pmims:disk_utilisation:ratio{host="target-1"}'
+      - series: 'pmims:disk_utilisation:ratio{host="cliens-local"}'
         values: "0.90 0.93 0.97x6"
     alert_rule_test:
       - eval_time: 30s
@@ -85,21 +86,21 @@ tests:
           - exp_labels:
               severity: critical
               kind: reactive
-              host: target-1
+              host: cliens-local
               failure_type: disk_fill
             exp_annotations:
-              summary: "Disk on target-1 is 97% full"
+              summary: "Disk on cliens-local is 97% full"
               reason: "Disk usage above 95 %"
               suggested_action: "clean_old_logs"
 
   - name: drift alert needs 30 minutes and names the worst signal (an incident ramp is shorter)
     interval: 1m
     input_series:
-      - series: 'pmims_ml_drift{host="target-1",signal="memory"}'
+      - series: 'pmims_ml_drift{host="cliens-local",signal="memory"}'
         values: "12x45"
-      - series: 'pmims_ml_drift{host="target-1",signal="cpu"}'
+      - series: 'pmims_ml_drift{host="cliens-local",signal="cpu"}'
         values: "1x45"
-      - series: 'pmims_ml_drift{host="target-2",signal="disk"}'
+      - series: 'pmims_ml_drift{host="cliens",signal="disk"}'
         values: "0.5 0.5 9x20 0.5x23" # a 20-min fault ramp: never 30 min in a row
     alert_rule_test:
       - eval_time: 25m
@@ -111,9 +112,76 @@ tests:
           - exp_labels:
               severity: warning
               kind: meta
-              host: target-1
+              host: cliens-local
               signal: memory
             exp_annotations:
-              summary: "target-1: live data differs from the model's training data"
+              summary: "cliens-local: live data differs from the model's training data"
               reason: "The 35-min median of memory is 12.0 typical deviations away from what the model was trained on - this host's normal behaviour was never in the training data."
-              suggested_action: "Retrain on data from this environment (make train / deploy/aws-datagen.sh). FailurePredicted is suppressed for this host until then."
+              suggested_action: "Retrain on data from this host (make retrain; it runs weekly anyway). FailurePredicted is suppressed for this host until then."
+
+  - name: a CPU warning suggests no automatic change (the CLIENS API cannot be scaled out)
+    interval: 30s
+    input_series:
+      - series: 'pmims_failure_probability{host="cliens-local",failure_type="any"}'
+        values: "0.8x12"
+      - series: 'pmims_failure_probability{host="cliens-local",failure_type="cpu_spike"}'
+        values: "0.7x12"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FailurePredicted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: predictive
+              host: cliens-local
+              failure_type: cpu_spike
+            exp_annotations:
+              summary: "cliens-local: cpu_spike predicted within 30 minutes"
+              confidence: "80%"
+              reason: "The failure classifier recognises the build-up pattern of cpu_spike in the last 15 minutes of metrics (most likely type: 70%)."
+              predicted_time: "within 30 minutes"
+              suggested_action: "notify_only - the CLIENS API runs one worker by design, so it cannot be scaled out"
+
+  - name: site down while the API is up -> CliensSiteDown (restart_web); API down too -> unreachable
+    interval: 30s
+    input_series:
+      # cliens-local: the web server stops at 1m, the API stays up
+      - series: 'probe_success{job="cliens-local-probe",host="cliens-local",instance="http://host.docker.internal/"}'
+        values: "1 1 0x10"
+      - series: 'probe_success{job="cliens-local-probe",host="cliens-local",instance="http://host.docker.internal/api/health/ready"}'
+        values: "1 1 0x10"
+      - series: 'pmims:app_up{host="cliens-local"}'
+        values: "1x12"
+      # cliens: the whole instance is gone (no app_up at all)
+      - series: 'probe_success{job="cliens-probe",host="cliens",instance="http://203.0.113.10/"}'
+        values: "1 1 0x10"
+    alert_rule_test:
+      - eval_time: 1m30s # failing for 30 s only -> nothing yet
+        alertname: CliensSiteDown
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: CliensSiteDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              kind: reactive
+              failure_type: web_down
+              host: cliens-local
+            exp_annotations:
+              summary: "CLIENS (cliens-local): the public site does not answer, the API is up"
+              reason: "An outside check (home page or /api/health/ready) failed for 1 minute while the API's own metrics are fine, so the web server in front of it is the problem"
+              confidence: "certain (observed failure)"
+              suggested_action: "restart_web"
+      - eval_time: 3m30s
+        alertname: CliensSiteUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              kind: reactive
+              failure_type: site_unreachable
+              host: cliens
+            exp_annotations:
+              summary: "CLIENS (cliens): the public site is unreachable"
+              reason: "An outside check (home page or /api/health/ready) has failed for 2 minutes and the API cannot be confirmed up"
+              confidence: "certain (observed failure)"
+              suggested_action: "notify_only - check the instance (AppDown / TargetDown alerts)"

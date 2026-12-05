@@ -14,18 +14,29 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
-HOST_NAMES = {"target-1": "Server 1", "target-2": "Server 2"}
+HOST_NAMES = {
+    "cliens": "CLIENS website",  # the live site on AWS
+    "cliens-local": "CLIENS test copy",  # its production copy on this PC, for failure tests
+}
+# Alerts Alertmanager holds back for a host the models were never trained on (the
+# ModelNotTrainedForHost inhibit rule); the Control Room mirrors that, so it never shows a
+# warning nobody was sent.
+HELD_BACK_WHEN_UNTRAINED = {"FailurePredicted", "AnomalyDetected"}
+# Info-only alerts the remediation service records as "notify only" although nobody is
+# notified (severity info): bookkeeping, not decisions, so they are not shown as actions.
+BOOKKEEPING_ALERTS = {"ModelNotTrainedForHost"}
 FAILURE_NAMES = {
     "disk_fill": "a full disk",
     "memory_leak": "running out of memory",
     "cpu_spike": "a CPU overload",
-    "service_crash": "an app crash",
+    "service_crash": "an API crash",
+    "web_down": "the website going down",
     "unknown": "unusual behaviour",
 }
 ACTION_TEXT = {
-    "clean_old_logs": "deleted old log files to free disk space",
-    "restart_container": "restarted the app",
-    "scale_out_app": "started a second copy of the app",
+    "clean_old_logs": "freed disk space (unused images, oversized logs)",
+    "restart_container": "restarted the API",
+    "restart_web": "restarted the web server",
     "notify_only": "notified the team (no automatic fix for this)",
 }
 ENDED_NAMES = {  # "<server>: ... has ended"
@@ -33,10 +44,13 @@ ENDED_NAMES = {  # "<server>: ... has ended"
     "ResourceExhaustionPredicted": "the forecast warning",
     "AnomalyDetected": "the unusual behaviour",
     "ModelDriftDetected": "the data mismatch",
+    "ModelNotTrainedForHost": "the learning period",
     "DiskFull": "the disk-full alarm",
     "MemoryExhausted": "the out-of-memory alarm",
     "CpuSaturated": "the CPU alarm",
-    "AppDown": "the app-down alarm",
+    "AppDown": "the API-down alarm",
+    "CliensSiteDown": "the website-down alarm",
+    "CliensSiteUnreachable": "the unreachable-site alarm",
 }
 HISTORY_S = 6 * 3600  # older auto-fix records are not replayed into the feed
 RISK_ALERT = 0.5  # = the FailurePredicted threshold
@@ -54,13 +68,23 @@ def failure_name(failure_type: str | None) -> str:
     )
 
 
+def held_back(alerts: list[dict], untrained: set[str]) -> list[dict]:
+    """The alerts without those Alertmanager inhibits for hosts the models never saw."""
+    return [
+        a
+        for a in alerts
+        if not (a.get("host") in untrained and a["alertname"] in HELD_BACK_WHEN_UNTRAINED)
+    ]
+
+
 def host_status(m: dict, alerts: list[dict]) -> tuple[str, str]:
     """(status, reason) for one server from its metrics `m` and the alerts about it."""
     if m.get("app_up") is None and m.get("cpu") is None:
         return "unknown", "No data from this server yet"
+    learning = m.get("trained") is False  # the classifier's risk is not trusted here yet
     reactive = [a for a in alerts if a["kind"] == "reactive" and a["state"] == "firing"]
     if m.get("app_up") == 0:
-        return "failing", "The app is down"
+        return "failing", "The API is down"
     if (m.get("disk") or 0) >= CRITICAL:
         return "failing", "The disk is full"
     if (m.get("memory") or 0) >= CRITICAL:
@@ -70,11 +94,13 @@ def host_status(m: dict, alerts: list[dict]) -> tuple[str, str]:
     predictive = [a for a in alerts if a["kind"] == "predictive" and a["state"] == "firing"]
     if predictive:
         return "at_risk", f"AI warning: {failure_name(predictive[0]['failure_type'])} is coming"
-    if (m.get("risk") or 0) >= RISK_ALERT:
+    if not learning and (m.get("risk") or 0) >= RISK_ALERT:
         return "at_risk", "Risk is rising - the AI is watching closely"
     tte = [v for v in (m.get("tte_disk_min"), m.get("tte_memory_min")) if v is not None]
     if tte and min(tte) < 60:
         return "at_risk", "A resource will run out within the hour"
+    if learning:
+        return "healthy", "Normal - the AI is still learning this site"
     return "healthy", "Everything looks normal"
 
 
@@ -101,6 +127,12 @@ def describe_alert(alert: dict, started: bool) -> dict:
             f"{who} no longer looks like the data the AI learnt from - its AI warnings are paused"
         )
         return {"icon": "🧭", "level": "warning", "text": text}
+    if name == "ModelNotTrainedForHost":
+        text = (
+            f"The AI has not learnt {who} yet: its AI warnings are held back,"
+            " forecasts and outside checks are on"
+        )
+        return {"icon": "📚", "level": "info", "text": text}
     if name == "PredictionsStale":
         return {"icon": "⚠️", "level": "warning", "text": "The AI has stopped producing predictions"}
     if alert["kind"] == "reactive":
@@ -111,6 +143,10 @@ def describe_alert(alert: dict, started: bool) -> dict:
 
 def describe_action(record: dict) -> dict:
     """One feed entry for a remediation decision (from the remediation service's /actions)."""
+    if record.get("host") in (None, "", "unknown"):
+        # An alert about PMIMS itself (e.g. TargetDown while the ML service restarts): no host.
+        what = record.get("summary") or _plain(record.get("alertname", "an alert"))
+        return {"icon": "⏸️", "level": "info", "text": f"PMIMS: {what} - the team is notified"}
     who = host_name(record.get("host", ""))
     action = ACTION_TEXT.get(record.get("action", ""), record.get("action", "an action"))
     outcome = record.get("outcome")
@@ -230,11 +266,16 @@ class EventLog:
         return list(self.events)[:n]
 
 
-def demo_entry(kind: str, scenario: str, target: str, minutes: float | None = None) -> dict:
-    """Feed entries for the test console (the demo buttons)."""
+def demo_entry(
+    kind: str, scenario: str, target: str, minutes: float | None = None, sudden: bool = False
+) -> dict:
+    """Feed entries for the test console (the test buttons)."""
     who, what = host_name(target), failure_name(scenario)
     if kind == "start":
-        text = f"Test started: simulating {what} on {who} (builds up over {minutes:g} minutes)"
+        how = f"it happens suddenly after {minutes:g} minute" + ("s" if minutes != 1 else "")
+        if not sudden:
+            how = f"builds up over {minutes:g} minutes"
+        text = f"Test started: simulating {what} on {who} ({how})"
         return {"icon": "🧪", "level": "info", "text": text}
     if kind == "stop":
         return {
@@ -254,7 +295,10 @@ def pipeline_stage(
         return 5
     if any(a["kind"] == "predictive" and a["state"] == "firing" for a in alerts):
         return 4
-    if any((h.get("risk") or 0) >= RISK_ALERT or h["status"] == "at_risk" for h in hosts.values()):
+    trusted = [h for h in hosts.values() if h.get("trained") is not False]  # held-back risk
+    if any((h.get("risk") or 0) >= RISK_ALERT for h in trusted) or any(
+        h["status"] == "at_risk" for h in hosts.values()
+    ):
         return 3
     if any(h["status"] != "unknown" for h in hosts.values()):
         return 2

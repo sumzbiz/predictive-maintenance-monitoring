@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [sample-app, ml-service, remediation-service, control-room]
+        service: [ml-service, remediation-service, control-room, cliens-tunnel]
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
@@ -103,10 +103,9 @@ jobs:
       - run: terraform fmt -check -recursive infra
       - name: validate (no backend, no credentials needed)
         run: |
-          for dir in infra/bootstrap infra/envs/dev; do
-            terraform -chdir=$dir init -backend=false -input=false
-            terraform -chdir=$dir validate
-          done
+          # Only the old PMIMS state bucket is left in infra/ (CLIENS has its own Terraform).
+          terraform -chdir=infra/bootstrap init -backend=false -input=false
+          terraform -chdir=infra/bootstrap validate
       - name: Checkov
         uses: bridgecrewio/checkov-action@v12
         with:

@@ -1,93 +1,112 @@
 # PMIMS – Predictive Maintenance & Infrastructure Monitoring System
 
-Predict server failures (disk full, memory leak, CPU saturation, crashed service) **before**
-they happen, alert early with **reason + confidence + predicted time + suggested action**, and
-run **safe**, allowlisted, dry-run-by-default remediation.
+PMIMS watches the **CLIENS website** and predicts its failures (memory leak, CPU overload,
+full disk) **before** they happen. Its alerts carry a **reason, confidence, predicted time and
+suggested action**, and it runs **safe**, allowlisted automatic fixes: dry-run by default,
+live only on hosts the owner approved.
+
+Two hosts, both CLIENS:
+
+| Host | What | Failure tests? |
+| --- | --- | --- |
+| `cliens` | the live site on AWS EC2 (t3.small), watched through **one SSM tunnel**: no port opened | **never**: only watched |
+| `cliens-local` | an always-on **production copy** of the same site on this PC, sized like the t3.small | yes: every test runs here |
 
 ```
-metrics (Prometheus) ─► ML service (features → IsolationForest · Holt forecast · RandomForest)
-        ▲                     │  pmims_failure_probability / _anomaly_score / _time_to_exhaustion_hours
-        │                     ▼
-  targets (app,          Prometheus predictive rules (for: 2m) ─► Alertmanager ─► Slack
-  node-exporter,                                                        └─► remediation service
-  cAdvisor, Promtail)                                     (allowlist · DRY_RUN · cooldown · audit log)
+CLIENS live site ──SSM tunnel──┐
+CLIENS copy (this PC) ─────────┼─► Prometheus ─► ML service (IsolationForest · Holt forecast · RandomForest)
+outside checks (blackbox) ─────┘        ▲              │ pmims_failure_probability / _anomaly_score / _time_to_exhaustion_hours
+                                        └──────────────┘
+                     predictive + classic rules (for: 1-2 min) ─► Alertmanager ─► Slack / Telegram
+                                                                       └─► remediation service
+                                         (allowlist · per-host dry-run · cooldown · audit log; SSM for the
+                                          live site, Docker for the copy)
 ```
 
-**Result (local simulation, 8 failure episodes, grouped cross-validation):** the model warned
-before **8 / 8** failures with a median **13.3 min** lead time; the classic threshold alerts
-fired **after** every failure (median −0.6 min).
-**On AWS (2 × EC2, 12 failure episodes, model retrained on AWS data):** **12 / 12** failures
-warned before they happened, median **12.2 min** lead (classic: −0.8 min), F1 0.96; on 15.5 h of
-healthy operation afterwards, 0 predictive alerts fired. Details: [docs/RESULTS.md](docs/RESULTS.md).
+**Result (model v4, CLIENS test copy, cross-validated):** the AI warned before **6 / 6**
+build-up failures, a median **10.9 min** early (memory leaks 10.5 min, CPU overloads 11.4 min);
+the classic threshold alarms never went off in these tests. On the live site: 1 false alarm in
+4.7 h. End to end on the copy, a memory leak was **prevented** by an automatic API restart.
+Details: [docs/RESULTS.md](docs/RESULTS.md) section 7.
 
-## Quick start – local (≈ 10 minutes, needs Docker + make, Linux/macOS/WSL)
+## Quick start (needs Docker, make, the `pmims` AWS profile, Linux/macOS/WSL)
 
 ```bash
-git clone <this repo> pmims && cd pmims
-make setup            # .venv, pre-commit hooks, .env from .env.example
-make local-up         # whole system: 2 simulated hosts + monitoring + ML + remediation
-make local-status     # verify: targets UP, series present, dashboards load
-make e2e-local        # chaos -> prediction -> alert -> remediation log -> recovery
+make setup            # .venv, pre-commit hooks, .env from .env.example (fill it in)
+make up               # 12 h AWS session, the CLIENS copy, the whole monitoring stack
+make status           # scrape health, signals, predictions; every Grafana panel checked
+make chaos SCENARIO=memory_leak     # a failure test on the copy (never on the live site)
+make e2e SCENARIO=web_down RAMP=1   # test -> alert -> automatic fix -> recovery, with a report
 ```
 
-Open **Mission Control** at <http://localhost:8090>: a launch-control style page that fits on
-one screen - each server's chance of failure on a status board (NOMINAL / CAUTION / FAILURE),
-a live "disk full in 09:12" countdown, the mission log in plain English, the latest incident
-with T+ times (fault start → AI warning → auto-fix → outcome, compared with the old-style
-alarm) and a test console to cause a failure on purpose. Tabs for the measured results,
-incident history and "The AI". No login. Day / Night mode, large text for projectors and a
-guided tour ("Show me around").
+Open **Mission Control** at <http://localhost:8090>. It fits on one screen and looks like a
+hospital patient monitor: one screen for the live site and one for the test copy, each with its
+chance of failure and live CPU, memory and disk waveforms of the last 30 minutes, an alarm bar
+that lights amber for a warning and flashes red when the site is down, and a countdown to full
+memory or disk. Beside them: the mission log in plain English, the latest incident with T+
+times (fault → AI warning → automatic fix → outcome) and a test console that runs failure tests
+on the copy. Tabs for the measured results, incident history and "The AI". Day mode (ECG
+paper, for projectors), large text and a guided tour.
 
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
-**PMIMS - Predictions & Remediation**.
+**CLIENS website**, **PMIMS - Predictions & Remediation**.
 
-A model is needed for the ML predictions: `make data-gen HOURS=3` (labelled chaos data, runs in
-the background) then `make train`. Notifications: put `SLACK_WEBHOOK_URL` in `.env`.
+The session credentials last 12 hours: `make up` (or `make creds`) renews them.
 
-## Quick start – AWS (ap-south-1)
+## Deploying CLIENS on AWS (its own Terraform, ap-south-1)
 
 ```bash
-aws configure --profile pmims     # an IAM user, never root keys (see docs/RUNBOOK.md)
-make tf-bootstrap                 # remote state bucket + lock table (asks for confirmation)
-make plan && make apply           # 3 EC2 instances etc. (~$0.066/h) – asks for confirmation
-make deploy && make smoke         # images -> ECR, stack via SSM, health check
-make destroy                      # ⚠️ ALWAYS after a demo – billing runs while it is up
+make plan             # terraform plan for the site (Cliens-main/infra/aws)
+make apply            # asks for confirmation - PAID resources
+make deploy           # build + deploy the site via S3 + SSM (no SSH), then outside smoke test
+make destroy          # asks for confirmation - the live site goes offline
 ```
 
-## CI/CD (GitHub Actions)
+## The AI keeps learning
 
-| Workflow | When | What |
-|---|---|---|
-| `ci.yml` | every push / PR | pre-commit (ruff, hadolint, terraform fmt, gitleaks + full-history scan), pytest + coverage, promtool/amtool + alert-rule unit tests, docker build + Trivy (fails on fixable CRITICAL/HIGH), terraform validate + Checkov |
-| `cd.yml` | after green CI on `main` | OIDC → IAM role (no AWS keys in GitHub) → images to ECR → deploy via SSM → smoke test |
-| `retrain.yml` | Mondays 08:00 IST | retrain on the server, promote only if better than production (MLflow) |
+`make retrain` exports the last week of both CLIENS hosts from Prometheus, retrains, logs the
+run in MLflow and **promotes the new model only if it beats production**. `make retrain-task`
+installs a weekly Windows task that runs it every Sunday (or as soon as the PC is awake
+afterwards). Its log is in `data/logs/retrain.log`.
 
-CD and retrain run only while AWS is up: `make cd-enable` after `make deploy`; `make destroy`
-switches them off again (`AWS_DEPLOY=false`).
+## CI (GitHub Actions)
+
+`ci.yml` on every push / PR: pre-commit (ruff, hadolint, terraform fmt, gitleaks + full-history
+scan), pytest + coverage, promtool/amtool + alert-rule unit tests, docker build + Trivy (fails
+on fixable CRITICAL/HIGH), terraform validate + Checkov. Deploying is a local, confirmed step
+(`make deploy`): the site's credentials never leave this PC.
 
 ## Documentation
 
 | Document | Content |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, data flow, local vs AWS, security |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, data flow, the two hosts, security |
+| [docs/CLIENS.md](docs/CLIENS.md) | how PMIMS watches CLIENS: SSM tunnel, safety model, decisions, measured results |
 | [docs/RESULTS.md](docs/RESULTS.md) | measured results (only numbers from real runs) |
 | [docs/VIVA_NOTES.md](docs/VIVA_NOTES.md) | why each tool, examiner questions + answers, limitations, future work |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | operating, troubleshooting, costs, secrets |
 | [docs/DEMO.md](docs/DEMO.md) | 5-minute live demo script |
 | [docs/PLAN.md](docs/PLAN.md) · [docs/PROGRESS.md](docs/PROGRESS.md) | original plan, phase log with problems and root causes |
 
+History: PMIMS was first built and evaluated on a simulated lab (two sample servers, locally
+and on its own EC2 instances). That lab was removed on 2026-12-05; its code is kept at the git tag
+`lab-final`, and its results stay in RESULTS.md sections 1-6.
+
 ## Repository layout
 
 ```
-chaos/          fault agent (runs on a target), episode runner, dataset generator + exporter
-services/       sample-app · ml-service (features, models, training, FastAPI) · remediation-service · loadgen
-monitoring/     Prometheus config + rules (+ promtool tests) · Alertmanager templates · Grafana dashboards-as-code · Loki · Promtail
-infra/          Terraform: bootstrap (state) · modules (network, compute, monitoring, artifacts) · envs/dev · iam
-deploy/         scripts that run ON the EC2 hosts (via SSM)
-scripts/        deploy, smoke, e2e, health check, Alertmanager config renderer, keep-awake
+chaos/          fault agent (runs inside the copy's API), test runner, dataset generator + exporter
+services/       ml-service (features, models, training, FastAPI) · remediation-service ·
+                control-room (Mission Control) · cliens-tunnel (SSM port forwarding)
+monitoring/     Prometheus config + rules (+ promtool tests) · blackbox · Alertmanager templates ·
+                Grafana dashboards-as-code · Loki · Promtail
+infra/          bootstrap (the old PMIMS state bucket, kept only to delete it) · iam (deployer policy)
+scripts/        status checks, e2e, training + weekly retrain, credentials, Alertmanager renderer
 notebooks/      EDA + model evaluation (generated by notebooks/build_notebooks.py)
 tests/          unit tests (pytest) for every service, the chaos toolkit, the ML pipeline and the configs
+Cliens-main/    the CLIENS website itself (its own repository and Terraform)
 ```
 
-`make help` lists every workflow. Safety: remediation is **DRY_RUN by default**, secrets live only
-in `.env` / SSM Parameter Store, gitleaks runs on every commit and push.
+`make help` lists every workflow. Safety: remediation is **dry-run by default**, live only on
+the hosts listed in `.env` (`CLIENS_LIVE_HOSTS`), and only actions from the allowlist; secrets
+live only in `.env` and `~/.config/pmims/`, and gitleaks runs on every commit and push.

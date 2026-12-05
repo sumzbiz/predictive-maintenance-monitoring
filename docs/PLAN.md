@@ -3,6 +3,12 @@
 **Predictive Maintenance & Infrastructure Monitoring System**
 Final-year project · Owner: Suman · Region: `ap-south-1` (Mumbai)
 
+> **Note (2026-12-05):** this is the original plan, kept unchanged as a record. The simulated
+> targets and PMIMS's own AWS environment it describes were built, evaluated (RESULTS.md
+> sections 1-6) and then removed: PMIMS now watches the real CLIENS website (its live site and
+> a production copy on this PC). Current design: [ARCHITECTURE.md](ARCHITECTURE.md),
+> decisions: [CLIENS.md](CLIENS.md). The lab's code is kept at the git tag `lab-final`.
+
 ---
 
 ## 1. Problem and goal

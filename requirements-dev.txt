@@ -1,6 +1,6 @@
 # Developer tooling (installed into .venv by `make setup`, and used by CI).
 # Service runtime dependencies are included so the unit tests can import the services.
--r services/sample-app/requirements.txt
+-r services/control-room/requirements.txt
 -r services/ml-service/requirements.txt
 -r services/remediation-service/requirements.txt
 

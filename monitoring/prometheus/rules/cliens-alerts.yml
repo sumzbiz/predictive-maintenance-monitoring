@@ -1,0 +1,89 @@
+# Alert rules - CLIENS-specific (docs/CLIENS.md). The generic rules (predictive.yml, classic.yml)
+# (FailurePredicted, ResourceExhaustionPredicted, AppDown, DiskFull, ...) already cover the
+# cliens hosts through the normalised pmims:* series; these add what only a real website has.
+# failure_type drives the remediation policy: web_down -> restart_web; everything else here
+# is notify-only (no automatic change).
+
+groups:
+  - name: cliens-alerts
+    rules:
+      # The public site does not answer a visitor, but the API itself is up: the web server
+      # (Caddy) is the broken part.
+      - alert: CliensSiteDown
+        expr: |
+          (min by (host) (probe_success{job=~"cliens-probe|cliens-local-probe"}) == 0)
+          and on (host) (pmims:app_up == 1)
+        for: 1m
+        labels:
+          severity: critical
+          kind: reactive
+          failure_type: web_down
+        annotations:
+          summary: "CLIENS ({{ $labels.host }}): the public site does not answer, the API is up"
+          reason: "An outside check (home page or /api/health/ready) failed for 1 minute while the API's own metrics are fine, so the web server in front of it is the problem"
+          confidence: "certain (observed failure)"
+          suggested_action: "restart_web"
+
+      # The site does not answer and the API is not confirmed up either (instance down,
+      # network, or the API crashed): AppDown/TargetDown carry the details. Notify only.
+      - alert: CliensSiteUnreachable
+        expr: |
+          (min by (host) (probe_success{job=~"cliens-probe|cliens-local-probe"}) == 0)
+          unless on (host) (pmims:app_up == 1)
+        for: 2m
+        labels:
+          severity: critical
+          kind: reactive
+          failure_type: site_unreachable
+        annotations:
+          summary: "CLIENS ({{ $labels.host }}): the public site is unreachable"
+          reason: "An outside check (home page or /api/health/ready) has failed for 2 minutes and the API cannot be confirmed up"
+          confidence: "certain (observed failure)"
+          suggested_action: "notify_only - check the instance (AppDown / TargetDown alerts)"
+
+      # An external service the site depends on (voice, explanations, map tiles, geocoding,
+      # climate data) is failing. Nothing on our side can fix that, so people are told.
+      - alert: CliensUpstreamDegraded
+        expr: |
+          cliens:upstream_failure_ratio:rate10m > 0.5
+          and on (host, upstream)
+          cliens:upstream_calls:increase10m >= 3
+        for: 5m
+        labels:
+          severity: warning
+          kind: reactive
+          failure_type: upstream_degraded
+        annotations:
+          summary: "CLIENS ({{ $labels.host }}): upstream {{ $labels.upstream }} is failing"
+          reason: "More than half of the calls to {{ $labels.upstream }} failed in the last 10 minutes ({{ $value | humanizePercentage }})"
+          confidence: "certain (observed failure)"
+          suggested_action: "notify_only - check the provider's status and the API key quota"
+
+      # The quality-score model did not load: scoring answers MODEL_UNAVAILABLE.
+      - alert: CliensModelNotLoaded
+        expr: cls_model_loaded{job=~"cliens-api|cliens-local-api"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          kind: reactive
+          failure_type: model_unavailable
+        annotations:
+          summary: "CLIENS ({{ $labels.host }}): the scoring model is not loaded"
+          reason: "The API started without its model artifacts; site and material pages work, scoring does not"
+          confidence: "certain (observed failure)"
+          suggested_action: "notify_only - redeploy with the ml/models artifacts"
+
+      # Many visitors are being refused by the per-IP rate limiter (a scraper, or a limit
+      # that is too strict for real traffic).
+      - alert: CliensRateLimitSurge
+        expr: rate(cls_rate_limit_rejections_total{job=~"cliens-api|cliens-local-api"}[5m]) * 60 > 30
+        for: 10m
+        labels:
+          severity: warning
+          kind: reactive
+          failure_type: rate_limited
+        annotations:
+          summary: "CLIENS ({{ $labels.host }}): many requests are being rate-limited"
+          reason: "More than 30 requests per minute were refused by the rate limiter for 10 minutes ({{ $value | humanize }}/min)"
+          confidence: "certain (observed)"
+          suggested_action: "notify_only - check the access log for one abusive client"

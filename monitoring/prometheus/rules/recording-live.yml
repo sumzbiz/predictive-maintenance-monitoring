@@ -1,0 +1,28 @@
+# The live CLIENS site on AWS: host series from node-exporter (overview: recording-api.yml).
+
+groups:
+  - name: cliens-aws-host-normalisation
+    interval: 15s
+    rules:
+      # ---------------- cliens (AWS EC2, node-exporter) ----------------
+      - record: pmims:cpu_utilisation:ratio
+        expr: 1 - avg by (host) (rate(node_cpu_seconds_total{job="cliens-node", mode="idle"}[1m]))
+
+      - record: pmims:memory_utilisation:ratio
+        expr: |
+          1 - (
+            max by (host) (node_memory_MemAvailable_bytes{job="cliens-node"})
+            /
+            max by (host) (node_memory_MemTotal_bytes{job="cliens-node"})
+          )
+
+      - record: pmims:oom_events:increase1m
+        expr: sum by (host) (increase(node_vmstat_oom_kill{job="cliens-node"}[1m]))
+
+      - record: pmims:disk_utilisation:ratio
+        expr: |
+          1 - (
+            max by (host) (node_filesystem_avail_bytes{job="cliens-node", mountpoint="/"})
+            /
+            max by (host) (node_filesystem_size_bytes{job="cliens-node", mountpoint="/"})
+          )

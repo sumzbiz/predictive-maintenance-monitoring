@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from pathlib import Path
 
 import agent
@@ -58,31 +59,6 @@ def test_memory_limit_and_usage_from_cgroup_or_meminfo(tmp_path: Path):
     assert agent.memory_used_bytes(tmp_path / "none", meminfo) == 600 * 1024
 
 
-def test_fill_bytes_needed():
-    assert agent.fill_bytes_needed(1000, 100, 0.99) == 890
-    assert agent.fill_bytes_needed(1000, 995, 0.99) == 0
-
-
-def test_fault_command_writes_ramped_fault_file_and_cleans_up(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "STATE_DIR", tmp_path / "state")
-    fault_file = tmp_path / "chaos" / "fault.json"
-    seen = {}
-
-    def fake_sleep(self, _seconds):
-        seen.update(json.loads(fault_file.read_text()))
-        assert (tmp_path / "state" / "svc.json").exists()
-        self.stopping = True  # stop after the first write
-
-    monkeypatch.setattr(agent.Fault, "sleep", fake_sleep)
-    monkeypatch.setattr(agent.os, "setsid", lambda: None)
-    monkeypatch.setattr(agent.signal, "signal", lambda *_: None)
-    rc = agent.main(["fault", "--name", "svc", "--file", str(fault_file), "--ramp-seconds", "0"])
-    assert rc == 0
-    assert seen == {"error_rate": 0.3, "extra_latency_ms": 400}
-    assert not fault_file.exists()  # cleaned up on exit
-    assert not (tmp_path / "state" / "svc.json").exists()
-
-
 def test_stop_without_running_fault_is_a_no_op(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "STATE_DIR", tmp_path)
     assert agent.main(["stop", "--name", "nothing"]) == 0
@@ -92,8 +68,8 @@ def test_stop_without_running_fault_is_a_no_op(tmp_path, monkeypatch):
 # run.py: one episode with a fake executor and a fake Prometheus
 # ---------------------------------------------------------------------------
 class FakeExecutor:
-    env = "local"
-    data_dir = "/data"
+    env = "cliens-local"
+    data_dir = "/tmp"  # noqa: S108 - a fake: nothing is written
 
     def __init__(self):
         self.calls = []
@@ -143,36 +119,85 @@ def read_events(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+COPY = chaos.COPY_HOST
+
+
+def test_only_the_cliens_copy_can_be_tested():
+    assert COPY == "cliens-local"
+    assert set(chaos.SCENARIO_NAMES) == {"memory_leak", "cpu_spike", "service_crash", "web_down"}
+    assert isinstance(chaos.make_executor(), chaos.CliensCopyExecutor)
+    with pytest.raises(ValueError, match="only run on the CLIENS copy"):
+        chaos.make_executor("aws")
+    with pytest.raises(SystemExit):  # the parser refuses any other target
+        chaos.build_parser().parse_args(["--scenario", "memory_leak", "--target", "cliens"])
+
+
 def test_episode_records_start_failure_stop_recovered(tmp_path):
     clock = FakeClock()
     ex = FakeExecutor()
     prom = FakeProm(clock, fail_after=300, recover_after=600)
     labels = chaos.LabelStore(tmp_path / "events.jsonl")
     ep = chaos.run_episode(
-        chaos.SCENARIOS["disk_fill"], "target-1", ex, prom, labels, 360, 60,
+        chaos.SCENARIOS["memory_leak"], COPY, ex, prom, labels, 360, 60,
         stop_event=FakeStopEvent(clock), clock=clock,
     )  # fmt: skip
     events = read_events(tmp_path / "events.jsonl")
-    assert [e["event"] for e in events] == ["start", "failure", "stop", "recovered"]
+    assert [e["event"] for e in events] == ["start", "failure", "stop", "recovered", "finished"]
     assert ep.failure - ep.start == pytest.approx(300)
+    # The latest moment this test could still be running (for the one-at-a-time check).
+    assert events[0]["latest_end"] == pytest.approx(ep.start + chaos.max_runtime_s(360, 60))
+    assert chaos.running_test(COPY, tmp_path, now=clock()) is None  # finished: the copy is free
     assert all(e["episode_id"] == ep.episode_id for e in events)
-    assert events[0]["host"] == "target-1" and events[0]["scenario"] == "disk_fill"
-    assert ex.calls[0][0] == "helper_start" and ex.calls[-1][0] == "helper_stop"
-    assert 'pmims:disk_utilisation:ratio{host="target-1"} >= 0.95' in prom.queries
+    assert events[0]["host"] == COPY and events[0]["scenario"] == "memory_leak"
+    names = [c[0] for c in ex.calls]
+    assert names[:2] == ["prepare", "agent_start"] and names[-1] == "agent_stop"
+    assert any('pmims:memory_utilisation:ratio{host="cliens-local"} >= 0.95' in q
+               for q in prom.queries)  # fmt: skip
 
 
-def test_service_crash_stops_the_app_at_ramp_end_and_restarts_it(tmp_path):
+@pytest.mark.parametrize(
+    ("scenario", "stop", "start"),
+    [("service_crash", "stop_app", "start_app"), ("web_down", "stop_web", "start_web")],
+)
+def test_sudden_faults_stop_a_part_at_ramp_end_and_restart_it(tmp_path, scenario, stop, start):
     clock = FakeClock()
     ex = FakeExecutor()
     prom = FakeProm(clock, fail_after=150, recover_after=400)
     labels = chaos.LabelStore(tmp_path / "events.jsonl")
     chaos.run_episode(
-        chaos.SCENARIOS["service_crash"], "target-2", ex, prom, labels, 120, 30,
+        chaos.SCENARIOS[scenario], COPY, ex, prom, labels, 120, 30,
         stop_event=FakeStopEvent(clock), clock=clock,
     )  # fmt: skip
     names = [c[0] for c in ex.calls]
-    assert names.index("stop_app") < names.index("start_app")
-    assert names[0] == "agent_start"
+    assert chaos.SCENARIOS[scenario].sudden
+    assert names[0] == "prepare"
+    assert "agent_start" not in names and "agent_stop" not in names
+    assert names.index(stop) < names.index(start)
+
+
+def test_a_sudden_failure_repaired_by_the_auto_fix_ends_the_test_early(tmp_path):
+    clock = FakeClock()
+    ex = FakeExecutor()
+
+    class RepairedProm(FakeProm):
+        def is_true(self, expr):
+            elapsed = self.clock() - self.start
+            if "unless" in expr:  # healthy query
+                return elapsed >= 150 + 45
+            return 150 <= elapsed < 150 + 45  # the fix brings it back 45 s after the failure
+
+    ep = chaos.run_episode(
+        chaos.SCENARIOS["web_down"], COPY, ex, RepairedProm(clock, 0, 0),
+        chaos.LabelStore(tmp_path / "e.jsonl"), 120, 180, poll_s=15,
+        stop_event=FakeStopEvent(clock), clock=clock,
+    )  # fmt: skip
+    assert ep.stop - ep.failure <= 60  # not the 180 s hold time
+    assert ep.recovered - ep.failure <= 75 and "repaired" in " ".join(ep.notes)
+
+
+def test_web_down_is_seen_from_outside():
+    query = chaos.SCENARIOS["web_down"].failure_query(COPY)
+    assert query == 'min by (host) (probe_success{host="cliens-local"}) == 0'
 
 
 def test_fault_is_removed_even_if_the_run_fails(tmp_path):
@@ -185,19 +210,65 @@ def test_fault_is_removed_even_if_the_run_fails(tmp_path):
 
     with pytest.raises(RuntimeError):
         chaos.run_episode(
-            chaos.SCENARIOS["cpu_spike"], "target-1", ex, BrokenProm(clock, 0, 0),
+            chaos.SCENARIOS["cpu_spike"], COPY, ex, BrokenProm(clock, 0, 0),
             chaos.LabelStore(tmp_path / "e.jsonl"), 60, 0,
             stop_event=FakeStopEvent(clock), clock=clock,
         )  # fmt: skip
-    assert ("agent_stop", "target-1", "cpu_spike") in ex.calls
+    assert ("agent_stop", COPY, "cpu_spike") in ex.calls
+    # The fault is removed; "finished" is not claimed, so the copy stays busy until latest_end.
     assert read_events(tmp_path / "e.jsonl")[-1]["event"] == "stop"
+
+
+def write_events(path, *events):
+    with path.open("a", encoding="utf-8") as fh:
+        for ev in events:
+            print(ev if isinstance(ev, str) else json.dumps(ev), file=fh)
+
+
+def start_event(episode_id, ts, latest_end, host=COPY, scenario="memory_leak"):
+    ev = {"event": "start", "episode_id": episode_id, "scenario": scenario, "host": host, "ts": ts}
+    return ev if latest_end is None else {**ev, "latest_end": latest_end}
+
+
+def test_one_test_at_a_time_across_all_label_files(tmp_path):
+    now = 1_796_412_785.0  # 2026-12-04 19:33:05 UTC
+    write_events(
+        tmp_path / "e2e_events.jsonl",
+        "not json",
+        start_event("e2e-1", now - 60, latest_end=now + 600),
+    )
+    assert chaos.running_test(COPY, tmp_path, now) == (
+        "memory_leak test from make e2e, started 19:32 UTC"
+    )
+    assert chaos.running_test("cliens", tmp_path, now) is None  # another host
+    assert chaos.running_test(COPY, tmp_path, now + 601) is None  # killed: blocks until latest_end
+    write_events(tmp_path / "e2e_events.jsonl", {"event": "finished", "episode_id": "e2e-1",
+                                                 "host": COPY, "ts": now})  # fmt: skip
+    assert chaos.running_test(COPY, tmp_path, now) is None
+    # Records from before this check existed (no latest_end) never block.
+    write_events(tmp_path / "demo_events.jsonl", start_event("old", now - 5, latest_end=None))
+    assert chaos.running_test(COPY, tmp_path, now) is None
+    assert chaos.running_test(COPY, tmp_path / "missing", now) is None
+
+
+def test_cli_refuses_while_another_test_runs(tmp_path, capsys):
+    labels = tmp_path / "labels"
+    labels.mkdir()
+    args = ["--scenario", "web_down", "--labels", str(labels / "cliens_events.jsonl")]
+    assert chaos.main([*args, "--check"]) == 0  # free; --check never starts a fault
+    write_events(labels / "demo_events.jsonl",
+                 start_event("demo-1", time.time() - 30, latest_end=time.time() + 300))  # fmt: skip
+    capsys.readouterr()
+    assert chaos.main([*args, "--check"]) == chaos.BUSY_EXIT
+    assert chaos.main(args) == chaos.BUSY_EXIT  # refused before anything touches the copy
+    assert capsys.readouterr().out.startswith("memory_leak test from the Control Room, started")
 
 
 def test_episode_without_failure_is_labelled_as_such(tmp_path):
     clock = FakeClock()
     prom = FakeProm(clock, fail_after=10**9, recover_after=0)
     ep = chaos.run_episode(
-        chaos.SCENARIOS["memory_leak"], "target-1", FakeExecutor(), prom,
+        chaos.SCENARIOS["memory_leak"], COPY, FakeExecutor(), prom,
         chaos.LabelStore(tmp_path / "e.jsonl"), 60, 0,
         stop_event=FakeStopEvent(clock), clock=clock,
     )  # fmt: skip
@@ -206,49 +277,62 @@ def test_episode_without_failure_is_labelled_as_such(tmp_path):
     assert stop["failure_reached"] is False
 
 
-def test_local_executor_builds_docker_commands():
+def test_copy_executor_targets_only_the_copy_and_caps_it_first():
     calls = []
 
     def runner(cmd, **_kwargs):
         calls.append(cmd)
 
-    ex = chaos.LocalDockerExecutor(runner=runner)
-    ex.agent_start("target-1", ["cpu", "--name", "cpu_spike"])
-    assert calls[0][:2] == ["docker", "cp"]
-    assert calls[1][:5] == ["docker", "exec", "-d", "pmims-target-1-app", "python3"]
+    ex = chaos.CliensCopyExecutor(runner=runner)
+    ex.prepare(COPY)
+    assert calls[0] == ["docker", "update", "--cpus", "2", "--memory", "1700m",
+                        "--memory-swap", "1700m", "cliens-prod-local-api-1"]  # fmt: skip
     calls.clear()
-    ex.helper_start("target-2", "disk_fill", ["fill"])
-    create = next(c for c in calls if c[1] == "create")
-    assert "pmims-local_target2-data:/data" in create
-    assert calls[-1] == ["docker", "start", "pmims-chaos-target-2-disk_fill"]
+    ex.agent_start(COPY, ["leak", "--name", "memory_leak"])
+    assert calls[0][:2] == ["docker", "cp"]
+    assert calls[1][:5] == ["docker", "exec", "-d", "cliens-prod-local-api-1", "python3"]
+    calls.clear()
+    ex.stop_web(COPY)
+    ex.start_web(COPY)
+    assert calls == [["docker", "stop", "cliens-prod-local-web-1"],
+                     ["docker", "start", "cliens-prod-local-web-1"]]  # fmt: skip
+    for method in (ex.app_container, ex.stop_web, ex.prepare):
+        with pytest.raises(ValueError, match="only target 'cliens-local'"):
+            method("cliens")  # the live site can never be a test target
 
 
 # ---------------------------------------------------------------------------
 # generate_dataset.py and export_dataset.py
 # ---------------------------------------------------------------------------
-def test_schedule_covers_every_scenario_per_target_within_budget():
-    schedule = generate_dataset.build_schedule(["target-1", "target-2"], hours=3, seed=1)
-    for target, steps in schedule.items():
-        assert {s.scenario for s in steps[:4]} == set(chaos.SCENARIO_NAMES)
-        assert sum(s.minutes for s in steps) <= 3 * 60
-        assert all(12 <= s.ramp_min <= 20 and s.target == target for s in steps)
-    first = [s.scenario for s in schedule["target-1"][:4]]
-    second = [s.scenario for s in schedule["target-2"][:4]]
+def test_schedule_covers_every_scenario_within_budget():
+    schedule = generate_dataset.build_schedule([COPY], hours=3, seed=1)
+    steps = schedule[COPY]
+    assert {s.scenario for s in steps[:4]} == set(chaos.SCENARIO_NAMES)
+    assert sum(s.minutes for s in steps) <= 3 * 60
+    assert all(12 <= s.ramp_min <= 20 and s.target == COPY for s in steps)
+
+
+def test_schedule_varies_the_order_between_targets():
+    schedule = generate_dataset.build_schedule(["t1", "t2"], hours=3, seed=1)
+    first = [s.scenario for s in schedule["t1"][:4]]
+    second = [s.scenario for s in schedule["t2"][:4]]
     assert first != second
 
 
 def test_export_collects_aligned_rows_and_writes_csv(tmp_path):
+    seen = []
+
     def fake_fetch(_prom, expr, start, end, step):
-        if expr == "pmims:cpu_utilisation:ratio":
-            return [
-                {"metric": {"host": "target-1"}, "values": [[start, "0.5"], [start + step, "NaN"]]}
-            ]
-        if expr == "pmims:app_up":
-            return [{"metric": {"host": "target-1"}, "values": [[start, "1"]]}]
+        seen.append(expr)
+        if expr.startswith("pmims:cpu_utilisation:ratio{"):
+            return [{"metric": {"host": COPY}, "values": [[start, "0.5"], [start + step, "NaN"]]}]
+        if expr.startswith("pmims:app_up{"):
+            return [{"metric": {"host": COPY}, "values": [[start, "1"]]}]
         return []
 
-    rows = export_dataset.collect("http://prom", 1000, 1030, 15, fetch=fake_fetch)
-    assert rows[(990, "target-1")] == {"cpu": 0.5, "app_up": 1.0}  # start aligned to step
+    rows = export_dataset.collect("http://prom", 1000, 1030, 15, fetch=fake_fetch, hosts="cliens.*")
+    assert rows[(990, COPY)] == {"cpu": 0.5, "app_up": 1.0}  # start aligned to step
+    assert 'pmims:app_up{host=~"cliens.*"}' in seen  # only the CLIENS hosts are exported
     out = tmp_path / "m.csv"
     assert export_dataset.write_csv(rows, out) == 2
     lines = out.read_text().splitlines()
@@ -267,7 +351,7 @@ def test_export_never_overwrites_a_dataset_with_less_data(tmp_path, monkeypatch)
     assert out.read_text() == original
 
     # Smaller re-export goes to a separate file; the original stays.
-    two = {(0, "target-1"): {"cpu": 0.1}, (15, "target-1"): {"cpu": 0.2}}
+    two = {(0, COPY): {"cpu": 0.1}, (15, COPY): {"cpu": 0.2}}
     monkeypatch.setattr(export_dataset, "collect", lambda *a, **k: two)
     assert export_dataset.main(["--start", "0", "--end", "60", "--out", str(out)]) == 0
     assert out.read_text() == original
@@ -309,13 +393,13 @@ def test_is_agent_process_checks_the_command_line(tmp_path):
     (proc / str(pid)).mkdir(parents=True)
     (proc / str(pid) / "cmdline").write_bytes(b"python3\x00/tmp/pmims_agent.py\x00cpu")
     assert agent.is_agent_process(pid, proc)
-    (proc / str(pid) / "cmdline").write_bytes(b"uvicorn\x00sample_app.main:app")
+    (proc / str(pid) / "cmdline").write_bytes(b"uvicorn\x00app.main:app")
     assert not agent.is_agent_process(pid, proc)  # PID reused by another process: never kill
     assert not agent.is_agent_process(2**22 + 12345, proc)
 
 
 def test_schedule_can_put_missing_scenarios_first():
-    first = ["disk_fill", "service_crash"]
+    first = ["web_down", "service_crash"]
     schedule = generate_dataset.build_schedule(["t1", "t2"], hours=3, seed=3, first=first)
     assert [s.scenario for s in schedule["t1"][:2]] == first
     assert [s.scenario for s in schedule["t2"][:2]] == first[::-1]
@@ -332,28 +416,9 @@ def test_tee_writes_to_every_stream():
     assert a.getvalue() == b.getvalue() == "hello\n"
 
 
-def test_aws_executor_runs_agent_as_systemd_unit_via_ssm(monkeypatch):
-    monkeypatch.setattr(chaos.time, "sleep", lambda _s: None)
-    calls = []
-
-    class Done:
-        def __init__(self, out):
-            self.stdout = out
-
-    def runner(cmd, **_kwargs):
-        calls.append(cmd)
-        if cmd[2] == "send-command":
-            return Done('{"Command": {"CommandId": "c-1"}}')
-        return Done('{"Status": "Success", "StandardOutputContent": "ok"}')
-
-    ex = chaos.AwsSsmExecutor("bucket-x", {"target-1": "i-1"}, runner=runner, poll_s=1)
-    ex.agent_start("target-1", ["cpu", "--name", "cpu_spike", "--ramp-seconds", "600"])
-    sent = calls[0]
-    assert sent[:3] == ["aws", "ssm", "send-command"] and "i-1" in sent
-    command = json.loads(sent[sent.index("--parameters") + 1])["commands"][0]
-    assert "s3://bucket-x/deploy/current/chaos/agent.py" in command
-    assert "systemd-run --unit=pmims-chaos-cpu_spike" in command
-    assert command.endswith("cpu --name cpu_spike --ramp-seconds 600)")
-    ex.stop_app("target-1")
-    stop = json.loads(calls[-2][calls[-2].index("--parameters") + 1])["commands"][0]
-    assert stop == "docker stop -t 10 pmims-app"
+def test_schedule_can_be_limited_to_some_scenarios():
+    allowed = ["memory_leak", "cpu_spike", "web_down"]
+    schedule = generate_dataset.build_schedule([COPY], hours=3, seed=1, scenarios=allowed)
+    steps = schedule[COPY]
+    assert {s.scenario for s in steps} == set(allowed)
+    assert {s.scenario for s in steps[:3]} == set(allowed)  # each once before any repeats

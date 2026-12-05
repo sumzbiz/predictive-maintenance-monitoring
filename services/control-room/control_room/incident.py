@@ -13,25 +13,29 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-LABEL_FILES = ("demo_events.jsonl", "e2e_events.jsonl", "chaos_events.jsonl", "smoke_events.jsonl")
+LABEL_FILES = ("demo_events.jsonl", "e2e_events.jsonl", "cliens_events.jsonl")
 SOURCES = {
     "demo_events.jsonl": "the test console",
     "e2e_events.jsonl": "an end-to-end test",
-    "chaos_events.jsonl": "a dataset experiment",
-    "smoke_events.jsonl": "a smoke test",
+    "cliens_events.jsonl": "a dataset experiment",
 }
+# Faults without a build-up (chaos/run.py `sudden`): nothing to predict, so the story is
+# detection + automatic repair + how long the site was down.
+SUDDEN = {"service_crash", "web_down"}
 STALE_S = 2 * 3600  # a start without stop after 2 h is an interrupted record, not "running"
 NEVER = {
     "disk_fill": "the disk never got full",
     "memory_leak": "memory never ran out",
     "cpu_spike": "the CPU never maxed out",
-    "service_crash": "the app never went down",
+    "service_crash": "the API never went down",
+    "web_down": "the website never went down",
 }
 PROBLEM = {
     "disk_fill": "The disk started filling up",
     "memory_leak": "A memory leak started",
     "cpu_spike": "A CPU overload started",
-    "service_crash": "The app started failing",
+    "service_crash": "Test started: the API will stop",
+    "web_down": "Test started: the web server will stop",
 }
 
 
@@ -119,7 +123,17 @@ def summarise(
         milestones.append({"key": "end", "label": "Back to normal", "ts": ended})
     milestones.sort(key=lambda m: m["ts"])
 
-    if failure is not None:
+    recovered = ep.get("recovered")
+    if failure is not None and scenario in SUDDEN:
+        repaired = fix is not None and fix["outcome"] == "success" and fix["ts"] >= failure
+        outcome = "failed_fixed" if repaired else "failed"
+        headline = "Sudden failure, repaired automatically" if repaired else "Sudden failure"
+        detail = "Nothing builds up before it, so there was nothing to predict."
+        if repaired:
+            detail += f" The auto-fix ran {_span(float(fix['ts']) - failure)} after the failure."
+        if recovered is not None:
+            detail += f" Down for {_span(recovered - failure)} in total."
+    elif failure is not None:
         if warned_at is not None and warned_at < failure:
             outcome, headline = "failed_warned", "Server failed, but the AI saw it coming"
             detail = f"The warning came {_span(failure - warned_at)} before the failure."
