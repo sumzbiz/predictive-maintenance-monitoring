@@ -219,6 +219,16 @@ another test is open, the Control Room asks it first, and data generation waits.
 once before the guard existed: a Control Room test during an end-to-end test (4 Dec), which
 mixed their alerts. A killed test blocks the copy only until its planned end.
 
+**Q: Why does the Control Room look like a hospital patient monitor?**
+Because the idea is the same. Hospitals use an *early warning score* to spot a patient getting
+worse hours before a cardiac arrest; PMIMS does that for a website. So each site gets a monitor
+screen: one fixed colour per channel (risk green, CPU yellow, memory blue, disk violet), the
+last 30 minutes as waveforms with the current value as a big number, and an alarm bar that stays
+quiet until there is a warning (amber, pulsing) or a failure (red, flashing). Anyone in the room
+reads it at a glance without knowing Prometheus. It runs offline (Windows' own Bahnschrift font,
+no web fonts), has a day mode in the style of printed ECG paper for projectors, follows the
+reduced-motion setting, and every value is still in text for screen readers.
+
 ## 3. Limitations (be honest)
 
 * Small datasets: 9 failure tests on the CLIENS copy (3 per type) and a few hours of the live

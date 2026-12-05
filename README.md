@@ -39,12 +39,14 @@ make chaos SCENARIO=memory_leak     # a failure test on the copy (never on the l
 make e2e SCENARIO=web_down RAMP=1   # test -> alert -> automatic fix -> recovery, with a report
 ```
 
-Open **Mission Control** at <http://localhost:8090>. It fits on one screen: a status board
-for the live site and one for the test copy, each with its chance of failure (NOMINAL /
-CAUTION / FAILURE), a countdown to full memory or disk, the mission log in plain English, the
-latest incident with T+ times (fault → AI warning → automatic fix → outcome) and a test console
-that runs failure tests on the copy. Tabs for the measured results, incident history and "The
-AI". Day / Night mode, large text and a guided tour.
+Open **Mission Control** at <http://localhost:8090>. It fits on one screen and looks like a
+hospital patient monitor: one screen for the live site and one for the test copy, each with its
+chance of failure and live CPU, memory and disk waveforms of the last 30 minutes, an alarm bar
+that lights amber for a warning and flashes red when the site is down, and a countdown to full
+memory or disk. Beside them: the mission log in plain English, the latest incident with T+
+times (fault → AI warning → automatic fix → outcome) and a test console that runs failure tests
+on the copy. Tabs for the measured results, incident history and "The AI". Day mode (ECG
+paper, for projectors), large text and a guided tour.
 
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
 **CLIENS website**, **PMIMS - Predictions & Remediation**.
