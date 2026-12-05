@@ -1,122 +1,191 @@
-# PMIMS – Predictive Maintenance & Infrastructure Monitoring System
+# PMIMS: Predictive Maintenance & Infrastructure Monitoring
 
-PMIMS watches the **CLIENS website** and predicts its failures (memory leak, CPU overload,
-full disk) **before** they happen. Its alerts carry a **reason, confidence, predicted time and
-suggested action**, and it runs **safe**, allowlisted automatic fixes: dry-run by default,
-live only on hosts the owner approved.
+**A weather forecast for websites.** PMIMS watches a real website, predicts its failures
+(memory leaks, CPU overloads, a filling disk) a median of **11 minutes before they happen**,
+warns with the reason and confidence, and fixes the problem automatically and safely, before a visitor notices.
 
-Two hosts, both CLIENS:
+[![CI](https://github.com/sumzbiz/predictive-maintenance-monitoring/actions/workflows/ci.yml/badge.svg)](https://github.com/sumzbiz/predictive-maintenance-monitoring/actions/workflows/ci.yml)
 
-| Host | What | Failure tests? |
+![Mission Control: the live forecast map. Each website is a city on an island; clouds build over it as its chance of failure rises, and the AI stands in the middle as a radar.](docs/img/control-room-night.jpg)
+
+<sub>Mission Control at night: each website is a city, its cloud grows with the AI's chance of
+failure, and the AI is the radar in the middle. Day mode shows the same map in daylight
+([screenshot](docs/img/control-room-day.jpg)).</sub>
+
+## The problem
+
+Servers rarely fail out of nowhere. A memory leak grows, load climbs and a disk fills for
+minutes before the crash. Classic monitoring uses fixed thresholds ("alert at 90 % memory"),
+so it is noisy and usually fires **after** users are already affected.
+
+PMIMS learns what the minutes **before** each kind of failure look like and raises the alarm
+while there is still time to act.
+
+## Results
+
+These are measured on the [CLIENS](docs/CLIENS.md) website, a real FastAPI + PostGIS + React
+site on AWS. Every number comes from an actual run ([docs/RESULTS.md](docs/RESULTS.md), section 7).
+
+| | PMIMS (AI) | Classic threshold alarms |
 | --- | --- | --- |
-| `cliens` | the live site on AWS EC2 (t3.small), watched through **one SSM tunnel**: no port opened | **never**: only watched |
-| `cliens-local` | an always-on **production copy** of the same site on this PC, sized like the t3.small | yes: every test runs here |
+| Build-up failures predicted in advance | **6 / 6** | 0 / 6 |
+| Median warning before the failure | **10.9 min** (memory leaks 10.5, CPU overloads 11.4) | never fired before the failure |
+| Accuracy (F1, unseen data, cross-validated) | **0.912** | – |
+| False alarms on the live site | **1 in 4.7 hours** | – |
+| Memory leak, end to end | warned after 3.9 min, API restarted 29 s later: **failure prevented** | – |
+| Sudden API crash, end to end | detected in 2.0 min, restarted automatically, 2 min 50 s down | the API-down alarm, 2.0 min after the crash |
 
-```
-CLIENS live site ──SSM tunnel──┐
-CLIENS copy (this PC) ─────────┼─► Prometheus ─► ML service (IsolationForest · Holt forecast · RandomForest)
-outside checks (blackbox) ─────┘        ▲              │ pmims_failure_probability / _anomaly_score / _time_to_exhaustion_hours
-                                        └──────────────┘
-                     predictive + classic rules (for: 1-2 min) ─► Alertmanager ─► Slack / Telegram
-                                                                       └─► remediation service
-                                         (allowlist · per-host dry-run · cooldown · audit log; SSM for the
-                                          live site, Docker for the copy)
-```
+Failures are only ever caused on purpose on a **production copy** of the site, never on the
+live one. The live site supplies the "normal" data and is where false alarms are counted.
 
-**Result (model v4, CLIENS test copy, cross-validated):** the AI warned before **6 / 6**
-build-up failures, a median **10.9 min** early (memory leaks 10.5 min, CPU overloads 11.4 min);
-the classic threshold alarms never went off in these tests. On the live site: 1 false alarm in
-4.7 h. End to end on the copy, a memory leak was **prevented** by an automatic API restart.
-Details: [docs/RESULTS.md](docs/RESULTS.md) section 7.
+## Architecture
 
-## Quick start (needs Docker, make, the `pmims` AWS profile, Linux/macOS/WSL)
+![PMIMS architecture: the CLIENS live site (AWS) and its production copy are scraped by Prometheus; the ML service predicts failures and exports them as metrics; Alertmanager warns on Slack or Telegram and calls the remediation service, which fixes the sites through SSM or the Docker API.](docs/img/architecture.svg)
+
+1. **Watch.** Two hosts run the same CLIENS site: the live one on an AWS EC2 t3.small, and a
+   production copy on a PC, capped to the same size. The live site is reached through **one
+   AWS SSM tunnel**, so no inbound port is opened.
+2. **Collect.** Prometheus scrapes both hosts every 15 s. Recording rules turn an EC2 server
+   and a Docker copy into the **same normalised series**, so one model serves both.
+3. **Predict.** Every 30 s the ML service reads 35 minutes of history, builds features
+   (rolling means, slopes, drop from peak) and runs:
+   - a **RandomForest** classifier: the chance of each failure type in the next 30 minutes;
+   - an **IsolationForest** per host: an anomaly score;
+   - a **Holt linear trend**: the time until memory or disk runs out;
+   - a **drift guard** that holds back the AI's alerts when a host no longer looks like the
+     data the model was trained on.
+
+   The predictions go back into Prometheus as ordinary metrics (`pmims_failure_probability`,
+   `pmims_anomaly_score`, `pmims_time_to_exhaustion_hours`). MLflow tracks every model, and a
+   weekly retrain promotes a new model **only if it beats the one in production**.
+4. **Warn and fix.**
+   - Alert rules on the *predicted* metrics must hold for 2 minutes before they fire, which
+     cuts false alarms.
+   - Alertmanager sends the host, reason, confidence, predicted time and suggested action to
+     Slack or Telegram, and calls the remediation service.
+   - The remediation service runs one action from a fixed allowlist, through SSM Run Command
+     on the live site or the Docker API on the copy.
+5. **See and audit.** Mission Control shows the whole story in plain English. Grafana is there
+   for engineers, and Loki keeps the logs and the audit trail of every automatic action.
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Safety by design
+
+- **Dry-run by default.** The remediation service only logs what it would do. It acts for
+  real only on hosts the owner lists in `.env`.
+- **Allowlist only.** It has four fixed actions (restart the API, restart the web server, clean
+  old logs, notify) with a cooldown and an hourly limit. It never runs arbitrary commands.
+- **No open ports, no SSH.** The live site is watched and fixed through AWS SSM only, with a
+  least-privilege IAM policy (`infra/iam/`).
+- **Failure tests never touch the live site.** The chaos toolkit runs on the copy only.
+- **No secrets in git.** Secrets live in `.env` and are gitignored. gitleaks scans every
+  commit, every push and the full history in CI.
+
+## Mission Control
+
+A single page at <http://localhost:8090>, designed so that someone who is not an engineer can
+follow a live demo.
+
+- **Forecast map (three.js, works offline).**
+  - Each site is a city, and its cloud grows and darkens with the chance of failure.
+  - A warning brings rain; an outage brings lightning and a blackout.
+  - The AI is a radar whose sweep lights each site in the risk colour.
+- **Forecast cards** show each site's chance of failure, the last 30 minutes of risk, CPU,
+  memory and disk, and a countdown to a full memory or disk.
+- **Around the map:**
+  - a mission log in plain English;
+  - the latest incident as a timeline (fault → AI warning → automatic fix → outcome);
+  - a test console that runs failure tests on the copy.
+- **Tabs** for the measured results, the incident history and how the AI works.
+- **Display options:** day and night modes, a flat-monitor view (used automatically when the
+  browser has no 3D), large text, a guided tour and reduced-motion support.
+
+## Tech stack
+
+| Layer | Tools |
+| --- | --- |
+| Monitored site | CLIENS: FastAPI, PostGIS, React, Caddy on AWS EC2 (Terraform, ap-south-1) |
+| Metrics and logs | Prometheus, node-exporter, cAdvisor, blackbox exporter, Loki, Promtail, Grafana (dashboards as code) |
+| Machine learning | Python 3.12, scikit-learn (RandomForest, IsolationForest), statsmodels (Holt), MLflow |
+| Alerting and remediation | Alertmanager, Slack / Telegram, FastAPI, AWS SSM Run Command, Docker API |
+| Front end | Plain HTML, CSS and JavaScript, three.js (vendored), no build step |
+| Quality | pytest (121 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
+
+## Quick start
+
+You need Docker, `make`, Linux, macOS or WSL, an AWS CLI profile named `pmims` with SSM
+access, and the CLIENS site checked out in `Cliens-main/` (it is a separate repository).
 
 ```bash
-make setup            # .venv, pre-commit hooks, .env from .env.example (fill it in)
-make up               # 12 h AWS session, the CLIENS copy, the whole monitoring stack
-make status           # scrape health, signals, predictions; every Grafana panel checked
-make chaos SCENARIO=memory_leak     # a failure test on the copy (never on the live site)
-make e2e SCENARIO=web_down RAMP=1   # test -> alert -> automatic fix -> recovery, with a report
+make setup                          # virtualenv, git hooks, .env from .env.example (fill it in)
+make up                             # AWS session, the CLIENS copy, the whole monitoring stack
+make status                         # scrape health, signals and predictions for both hosts
+make chaos SCENARIO=memory_leak     # one failure test on the copy (never the live site)
+make e2e SCENARIO=web_down RAMP=1   # test → alert → automatic fix → recovery, with a report
 ```
 
-Open **Mission Control** at <http://localhost:8090>. It fits on one screen and looks like a
-hospital patient monitor: one screen for the live site and one for the test copy, each with its
-chance of failure and live CPU, memory and disk waveforms of the last 30 minutes, an alarm bar
-that lights amber for a warning and flashes red when the site is down, a countdown to full
-memory or disk, and an **Open website** button for the site itself. Beside them: the mission log in plain English, the latest incident with T+
-times (fault → AI warning → automatic fix → outcome) and a test console that runs failure tests
-on the copy. Tabs for the measured results, incident history and "The AI". Day mode (ECG
-paper, for projectors), large text and a guided tour.
+Then open:
+- **Mission Control** at <http://localhost:8090>;
+- **Grafana** at <http://localhost:3000> (user `admin`, password from `.env`);
+- **MLflow** at <http://localhost:5000>.
 
-The look is a **failure forecast**: PMIMS works like a weather service for websites. The live
-view is a 3D map (three.js, kept in the repository so it works offline): each site is a lit city
-on an island; a cloud builds over it as its chance of failure rises, a warning brings rain, and
-an outage brings lightning and a blackout. The AI stands in the middle as a radar whose sweep
-lights each site's radar echo in the risk colour. Forecast cards beside the map carry the
-numbers and an **Open website** button. Behind every tab lies a living weather map (isobars and
-wind) that pans to another region when you switch tab. Day mode shows the map in daylight. Drag to turn the map; the **3D view**
-button in the bottom bar switches to the flat monitors (computers without 3D get those
-automatically).
+The AWS session lasts 12 hours, and `make up` or `make creds` renews it.
 
-Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
-**CLIENS website**, **PMIMS - Predictions & Remediation**.
+<details>
+<summary>All commands</summary>
 
-The session credentials last 12 hours: `make up` (or `make creds`) renews them.
+| Command | What it does |
+| --- | --- |
+| `make check` | everything CI runs: lint, tests, config validation, full-history secret scan |
+| `make retrain` | export the last week of data, retrain, promote only if better |
+| `make retrain-task` | install a weekly Windows task that runs `make retrain` |
+| `make data-gen HOURS=3` | hours of labelled failure tests on the copy, in the background |
+| `make plan` / `make apply` | Terraform for the CLIENS site (`apply` asks first: paid resources) |
+| `make deploy` | build and deploy CLIENS through S3 + SSM (no SSH), then a smoke test |
+| `make destroy` | tear the CLIENS site down on AWS (asks first) |
+| `make help` | every workflow |
 
-## Deploying CLIENS on AWS (its own Terraform, ap-south-1)
+</details>
 
-```bash
-make plan             # terraform plan for the site (Cliens-main/infra/aws)
-make apply            # asks for confirmation - PAID resources
-make deploy           # build + deploy the site via S3 + SSM (no SSH), then outside smoke test
-make destroy          # asks for confirmation - the live site goes offline
-```
+## CI
 
-## The AI keeps learning
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
+- pre-commit (ruff, hadolint, gitleaks, including a full-history scan);
+- pytest with coverage;
+- promtool and amtool checks, plus alert-rule unit tests;
+- a Docker build of every service, with a Trivy scan that fails on fixable critical or high
+  vulnerabilities.
 
-`make retrain` exports the last week of both CLIENS hosts from Prometheus, retrains, logs the
-run in MLflow and **promotes the new model only if it beats production**. `make retrain-task`
-installs a weekly Windows task that runs it every Sunday (or as soon as the PC is awake
-afterwards). Its log is in `data/logs/retrain.log`.
-
-## CI (GitHub Actions)
-
-`ci.yml` on every push / PR: pre-commit (ruff, hadolint, gitleaks + full-history scan),
-pytest + coverage, promtool/amtool + alert-rule unit tests, docker build + Trivy (fails on
-fixable CRITICAL/HIGH). The site's Terraform is checked in CLIENS's own repository. Deploying is a local, confirmed step
-(`make deploy`): the site's credentials never leave this PC.
-
-## Documentation
-
-| Document | Content |
-|---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, data flow, the two hosts, security |
-| [docs/CLIENS.md](docs/CLIENS.md) | how PMIMS watches CLIENS: SSM tunnel, safety model, decisions, measured results |
-| [docs/RESULTS.md](docs/RESULTS.md) | measured results (only numbers from real runs) |
-| [docs/VIVA_NOTES.md](docs/VIVA_NOTES.md) | why each tool, examiner questions + answers, limitations, future work |
-| [docs/RUNBOOK.md](docs/RUNBOOK.md) | operating, troubleshooting, costs, secrets |
-| [docs/DEMO.md](docs/DEMO.md) | 5-minute live demo script |
-| [docs/PLAN.md](docs/PLAN.md) · [docs/PROGRESS.md](docs/PROGRESS.md) | original plan, phase log with problems and root causes |
-
-History: PMIMS was first built and evaluated on a simulated lab (two sample servers, locally
-and on its own EC2 instances). That lab was removed on 2026-12-05; its code is kept at the git tag
-`lab-final`, and its results stay in RESULTS.md sections 1-6.
+Deploying is a local, confirmed step, so the site's credentials never leave the owner's machine.
 
 ## Repository layout
 
 ```
-chaos/          fault agent (runs inside the copy's API), test runner, dataset generator + exporter
-services/       ml-service (features, models, training, FastAPI) · remediation-service ·
-                control-room (Mission Control) · cliens-tunnel (SSM port forwarding)
-monitoring/     Prometheus config + rules (+ promtool tests) · blackbox · Alertmanager templates ·
-                Grafana dashboards-as-code · Loki · Promtail
-infra/          iam (the deployer's least-privilege policy)
-scripts/        status checks, e2e, training + weekly retrain, credentials, Alertmanager renderer
-notebooks/      EDA + model evaluation (generated by notebooks/build_notebooks.py)
-tests/          unit tests (pytest) for every service, the chaos toolkit, the ML pipeline and the configs
-Cliens-main/    the CLIENS website itself (its own repository and Terraform)
+services/      ml-service (features, models, training, API) · remediation-service ·
+               control-room (Mission Control) · cliens-tunnel (SSM port forwarding)
+monitoring/    Prometheus config, rules and rule tests · Alertmanager templates · blackbox ·
+               Grafana dashboards as code · Loki · Promtail
+chaos/         failure-test agent and runner, dataset generator and exporter
+scripts/       status checks, end-to-end test, training and weekly retrain, credentials
+notebooks/     exploratory analysis and model evaluation
+infra/         least-privilege IAM policy for the deployer
+tests/         unit tests for every service, the chaos toolkit, the ML pipeline and the configs
+docs/          architecture, results, runbook, demo script, design notes
 ```
 
-`make help` lists every workflow. Safety: remediation is **dry-run by default**, live only on
-the hosts listed in `.env` (`CLIENS_LIVE_HOSTS`), and only actions from the allowlist; secrets
-live only in `.env` and `~/.config/pmims/`, and gitleaks runs on every commit and push.
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, data flow, normalisation, alert rules, security |
+| [RESULTS.md](docs/RESULTS.md) | every measured result, with its source data |
+| [CLIENS.md](docs/CLIENS.md) | how PMIMS watches a real website safely |
+| [RUNBOOK.md](docs/RUNBOOK.md) | operating, troubleshooting, costs, secrets |
+| [DEMO.md](docs/DEMO.md) | a 5-minute live demo script |
+| [VIVA_NOTES.md](docs/VIVA_NOTES.md) | why each tool was chosen, limitations, future work |
+| [PLAN.md](docs/PLAN.md) · [PROGRESS.md](docs/PROGRESS.md) | the original plan, and a log of each phase with problems and root causes |
+
+PMIMS was first built and evaluated on a simulated lab of two sample servers, locally and on
+its own EC2 instances. That lab is kept at the git tag `lab-final`, and its results are in
+RESULTS.md sections 1–6.
