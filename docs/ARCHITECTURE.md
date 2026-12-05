@@ -175,5 +175,5 @@ The live site is deployed with **CLIENS's own Terraform and deploy script**
 (`Cliens-main/infra/aws`, `Cliens-main/deploy/deploy.sh`: build, upload to S3, install via SSM).
 `make plan / apply / deploy / destroy` drive them; apply and destroy ask for a typed
 confirmation. PMIMS's own AWS environment (two simulated targets + a monitoring server, CD via
-GitHub OIDC) was removed on 2026-12-05 (git tag `lab-final`); only its remote-state bucket is
-left (`infra/bootstrap`, `make destroy-bootstrap`).
+GitHub OIDC) was removed on 2026-12-05 (git tag `lab-final`); its remote-state bucket, lock
+table and two SSM parameters, the last PMIMS resources in AWS, were deleted the same day.

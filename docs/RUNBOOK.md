@@ -86,10 +86,7 @@ in MLflow (experiment runs) and in `data/logs/retrain.log`.
 ## 6. Cleaning up
 
 * `make destroy`: the live CLIENS site and its AWS resources (asks you to type `destroy`).
-* `make destroy-bootstrap`: the old PMIMS Terraform state bucket and lock table (left from the
-  removed PMIMS AWS environment; free-tier sized).
-* SSM parameters `/pmims/*` (two, from the removed PMIMS environment) are not managed by
-  Terraform: delete them in the console (Systems Manager → Parameter Store) when the project
-  is over.
+* Nothing else of PMIMS is left in AWS: the old state bucket, lock table and `/pmims/*` SSM
+  parameters were deleted on 2026-12-05 (`infra/bootstrap` is now only history).
 * IAM user `pmims-deployer` and policy `PMIMSDeployerScope` were created once with the root
   account; delete them in the IAM console when the project is over.
