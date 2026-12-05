@@ -361,6 +361,28 @@ async def _no_loop():
     return None
 
 
+def test_open_website_addresses(tmp_path):
+    """'Open website': the live site's address comes from the outside-checks file (written from
+    CLIENS's Terraform output), the copy's from the setting; only http(s) becomes a link."""
+    from control_room import main
+
+    probe = tmp_path / "live-probe.json"
+    probe.write_text(
+        '[{"targets": ["http://13.127.142.179/", "http://13.127.142.179/api/health/ready"],'
+        ' "labels": {"host": "cliens"}}]'
+    )
+    assert main.site_urls(probe, "http://localhost/") == {
+        "cliens": "http://13.127.142.179/",
+        "cliens-local": "http://localhost/",
+    }
+    probe.write_text("[]")  # the site was destroyed (make destroy)
+    assert main.site_urls(probe, "http://localhost/")["cliens"] is None
+    assert main.site_urls(tmp_path / "missing.json", "javascript:alert(1)") == {
+        "cliens": None,
+        "cliens-local": None,
+    }
+
+
 def test_results_numbers_match_the_results_document():
     """Every number on the Results tab must appear in docs/RESULTS.md section 7 (CLIENS)."""
     root = Path(__file__).resolve().parents[1]

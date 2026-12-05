@@ -94,6 +94,16 @@ function renderBoard(h) {
   const el = boardFor(h);
   el.dataset.status = h.status;
   $(".pill__word", el).textContent = STATUS_WORDS[h.status] || h.status;
+
+  // "Open website": the address comes from the server (http/https only, checked there too)
+  const visit = $(".visit", el);
+  const url = typeof h.url === "string" && /^https?:\/\//.test(h.url) ? h.url : null;
+  visit.hidden = !url;
+  if (url && visit.getAttribute("href") !== url) {
+    visit.href = url;
+    visit.title = `${url} (opens in a new tab)`;
+    visit.setAttribute("aria-label", `Open the ${hostName(h.id)} in a new tab`);
+  }
   $(".srv__reason", el).textContent = h.reason;
 
   // A host the AI never learnt (e.g. a newly added website): its risk is not trusted yet,
@@ -676,7 +686,7 @@ function setupTips() {
 // ---------- guided tour ----------
 const TOUR = [
   { tab: "live", target: "#srv-cliens", title: "The live website",
-    text: "The real CLIENS website on AWS, shown like a patient monitor. The big number is the AI's chance that it fails in the next 30 minutes; the lines under it are CPU, memory and disk over the last half hour. The bar on top lights amber for a warning and flashes red when the site is down. It is only watched, never tested." },
+    text: "The real CLIENS website on AWS, shown like a patient monitor. The big number is the AI's chance that it fails in the next 30 minutes; the lines under it are CPU, memory and disk over the last half hour. The Open website button opens the real site in a new tab. The bar on top lights amber for a warning and flashes red when the site is down. It is only watched, never tested." },
   { tab: "live", target: "#srv-cliens-local", title: "The test copy",
     text: "A production copy of the same site on this PC, sized like the real server. Every failure test runs here, so the live site is never put at risk." },
   { tab: "live", target: "#pipeline", title: "The pipeline",
