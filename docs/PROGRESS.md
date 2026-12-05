@@ -605,3 +605,21 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   newest mission-log line stands out. Add-ons vendored from the same three.js package
   (`vendor/three/addons/`, import map `three/addons/`). Checked: normal and warning looks
   (fake state in the page only), drag, reset, the 3D view button, no console errors.
+
+### Failure-forecast redesign (owner: "more unique and different", 2026-12-05)
+- Owner chose "Storm forecast" out of four directions (storm forecast, orbital control, ICU
+  ward, engineering blueprint). Reason: the dark-glass-and-neon-green look was the generic
+  "tech dashboard"; a weather forecast is specific to what PMIMS does (predicting failures).
+- Live view: a 3D island map (`scene3d.js` rewritten): a lit city per site; clouds build and
+  darken with the risk; rain on a warning; lightning and a city blackout when down; the AI as a
+  radar mast whose sweep lights each site's radar echo (green/yellow/orange/red by risk);
+  reflecting sea, bloom; forecast cards at the sides as map callouts (condition icon, chance of
+  failure, last 30 min of risk, CPU/memory/disk, outlook, Open website).
+- Whole page: `skymap.js` (was `room3d.js`) draws a living weather map behind every tab:
+  isobars by marching squares around drifting highs and lows, wind particles streaming along
+  them; it pans to another region per tab. Plain canvas, 30 fps cap, still with reduced motion.
+- Palette: ocean-night blue, clear-sky cyan, storm amber, storm red; day mode is a printed
+  forecast map. Big numbers light and large like a weather app. Brand mark: a radar.
+- Words: status Clear / Storm warning / Down; "Chance of failure"; tour rewritten.
+- Checked in the browser: normal, warning and down looks (fake state in the page only), every
+  tab, no console errors. `static/art/server-room.jpg` is no longer used (owner to decide).

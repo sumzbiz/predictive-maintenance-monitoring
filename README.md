@@ -48,11 +48,15 @@ times (fault → AI warning → automatic fix → outcome) and a test console th
 on the copy. Tabs for the measured results, incident history and "The AI". Day mode (ECG
 paper, for projectors), large text and a guided tour.
 
-The whole page stands inside a **3D server room** (three.js, kept in the repository so it works
-offline): the panels are glass consoles in front of a corridor of racks, and switching tab moves
-the camera to another part of the room. On the live view the AI core floats between the two racks, fed by data cables, and each site is a rack whose screen shows the same monitor, whose lights blink with its CPU,
-and whose beacon and floor glow turn amber or flash red. Drag to turn the room; the **3D view** button in
-the bottom bar switches it off to show the flat monitors (computers without 3D get those automatically).
+The look is a **failure forecast**: PMIMS works like a weather service for websites. The live
+view is a 3D map (three.js, kept in the repository so it works offline): each site is a lit city
+on an island; a cloud builds over it as its chance of failure rises, a warning brings rain, and
+an outage brings lightning and a blackout. The AI stands in the middle as a radar whose sweep
+lights each site's radar echo in the risk colour. Forecast cards beside the map carry the
+numbers and an **Open website** button. Behind every tab lies a living weather map (isobars and
+wind) that pans to another region when you switch tab. Drag to turn the map; the **3D view**
+button in the bottom bar switches to the flat monitors (computers without 3D get those
+automatically).
 
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
 **CLIENS website**, **PMIMS - Predictions & Remediation**.

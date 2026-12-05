@@ -1,19 +1,16 @@
-// PMIMS Control Room - the 3D view (three.js, kept in /static/vendor so it works offline).
+// PMIMS Control Room - the forecast map (three.js, kept in /static/vendor so it works offline).
 //
-// The two CLIENS sites stand as server racks in a dark server room. Everything in the scene is
-// driven by the same live data as the 2D monitors (app.js sends it with "pmims:state" and
-// "pmims:history" events):
-//   * the rack's front screen shows the site's monitor: failure risk + CPU, memory and disk
-//     over the last 30 minutes (drawn on a canvas, used as a texture);
-//   * the blade LEDs blink faster when the CPU is busier;
-//   * the side strips, the beacon on top and the light on the floor take the status colour:
-//     green normal, amber warning (pulsing), red down (flashing).
-//   * between the racks floats the AI core: it takes the colour of the worst site and pulses
-//     faster as the highest failure risk rises; data cables run from each rack to it, with
-//     packets of light flowing in the site's colour (none from a site that is down);
-//   * bloom makes every light glow, and the racks stand on a mirror floor.
-// Below each rack an HTML label carries its name, status and a real "Open website" link.
-// Without WebGL the page simply keeps the 2D monitors (data-scene is never set to "ready").
+// PMIMS is a weather service for websites: a failure is a storm, and the AI is the radar that
+// sees it coming. This 3D map is the hero of the live view:
+//   * an island at night; each site is a lit city on a hill (LIVE and COPY);
+//   * above each city a cloud system builds with the site's failure risk; rain starts with a
+//     warning; when the site is down there is lightning and the city's windows go dark;
+//   * in the middle stands the AI as a radar mast: its sweep passes over the cities and lights
+//     up a radar echo in the risk colour (green -> yellow -> orange -> red);
+//   * forecast cards at the sides (HTML, so the text is sharp) carry the numbers, the last 30
+//     minutes of risk, CPU/memory/disk, the outlook and a real "Open website" link.
+// Everything is driven by the same live data as the flat monitors (app.js sends "pmims:state"
+// and "pmims:history"). Without WebGL the flat monitors stay (data-scene is never "ready").
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
@@ -24,633 +21,580 @@ import { Reflector } from "three/addons/objects/Reflector.js";
 
 const root = document.documentElement;
 const container = document.getElementById("scene");
+const labels = document.getElementById("scene-labels");
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const C = { // the night palette of style.css
-  screen: "#030506", grid: "rgba(120, 200, 170, 0.08)", ink: "#eef2f4", muted: "#8b979f",
-  dim: "#5d6870", risk: "#3df2a0", cpu: "#ffd84a", memory: "#52d6ff", disk: "#c79bff",
-  caution: "#ffb224", alarm: "#ff4559",
-};
-const STATUS_COLOR = { healthy: C.risk, at_risk: C.caution, failing: C.alarm, unknown: C.dim };
-const STATUS_WORDS = { healthy: "Normal", at_risk: "Warning", failing: "Down", unknown: "No data" };
+const STATUS_COLOR = { healthy: "#8fd8ff", at_risk: "#ffb347", failing: "#ff5468", unknown: "#5b7386" };
 const CODES = { cliens: "LIVE", "cliens-local": "COPY" };
-const NUM_FONT = '"Bahnschrift Condensed", "Bahnschrift SemiCondensed", "Bahnschrift", "Arial Narrow", sans-serif';
-const TEXT_FONT = '"Bahnschrift", "Segoe UI", sans-serif';
 const WINDOW_S = 1800;
-const HOME = { pos: new THREE.Vector3(0, 1.8, 5.2), target: new THREE.Vector3(0, 1.3, 0) };
-const START = new THREE.Vector3(0, 3.2, 9.5); // where the opening camera glide starts
+const RADAR_Y = 1.5; // the radar layer floats between the ground and the clouds
+const CLOUD_Y = 2.55;
+const HOME = { pos: new THREE.Vector3(0, 6.0, 9.4), target: new THREE.Vector3(0, 0.9, 0) };
+const START = new THREE.Vector3(0, 15, 5); // the opening shot: coming down from high above
+
+// radar colour for a failure risk 0..1 (the colours of a weather radar)
+function radarColor(r) {
+  if (r >= 0.8) return "#ff4d5e";
+  if (r >= 0.5) return "#ff9f43";
+  if (r >= 0.3) return "#f5d547";
+  return "#3ddc84";
+}
 
 let state = window.PMIMS_STATE || null;
 let history = window.PMIMS_HISTORY || {};
-const racks = new Map(); // host id -> rack
+const cities = new Map(); // host id -> city
 
-// ------------------------------------------------------------------ renderer + scene
+// ------------------------------------------------------------------ renderer, camera, glow
 let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "low-power" });
 } catch (err) {
-  root.dataset.webgl = "no"; // no 3D on this computer: the 2D monitors stay
+  root.dataset.webgl = "no"; // no 3D on this computer: the flat monitors stay
   document.dispatchEvent(new CustomEvent("pmims:view"));
   throw err;
 }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.1;
 renderer.domElement.className = "scene__canvas";
 renderer.domElement.setAttribute("aria-hidden", "true");
 container.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x05080a, 9, 24);
-const camera = new THREE.PerspectiveCamera(34, 2, 0.1, 100);
+scene.background = new THREE.Color(0x061220);
+scene.fog = new THREE.Fog(0x061220, 13, 30);
+const camera = new THREE.PerspectiveCamera(38, 2, 0.1, 100);
 camera.position.copy(reduceMotion ? HOME.pos : START);
 
-// bloom: everything bright (LEDs, strips, beacons, the AI core, packets) glows like real light
+// bloom: city lights, the radar, lightning and the beacons glow like real light
 const composer = new EffectComposer(renderer);
 composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 composer.addPass(new RenderPass(scene, camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.5, 0.35, 0.9));
-composer.addPass(new OutputPass()); // tone mapping + colours, as the plain renderer did
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.7, 0.4, 0.82));
+composer.addPass(new OutputPass());
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.copy(HOME.target);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.enablePan = false;
-controls.minDistance = 3.4;
-controls.maxDistance = 9.5;
-controls.minPolarAngle = 1.0; // never under the floor, never straight down
-controls.maxPolarAngle = 1.5;
-controls.minAzimuthAngle = -0.6;
-controls.maxAzimuthAngle = 0.6;
+controls.minDistance = 6;
+controls.maxDistance = 17;
+controls.minPolarAngle = 0.45; // from nearly overhead (a weather map) ...
+controls.maxPolarAngle = 1.25; // ... to a low view over the sea, never under it
+controls.minAzimuthAngle = -0.8;
+controls.maxAzimuthAngle = 0.8;
 controls.update();
 
-// The backdrop: an AI-generated server-room image (Pollinations.ai, see static/art/CREDITS.md),
-// darkened and softened so the racks stay in front. Shown like CSS "cover".
-const backdrop = { texture: null, aspect: 16 / 9 };
-new THREE.ImageLoader().load("/static/art/server-room.jpg", (img) => {
-  const c = document.createElement("canvas");
-  c.width = img.width;
-  c.height = img.height;
-  const ctx = c.getContext("2d");
-  ctx.filter = "blur(2px) saturate(0.9)";
-  ctx.drawImage(img, 0, 0);
-  ctx.filter = "none";
-  ctx.fillStyle = "rgba(2, 5, 7, 0.45)";
-  ctx.fillRect(0, 0, c.width, c.height);
-  backdrop.texture = new THREE.CanvasTexture(c);
-  backdrop.texture.colorSpace = THREE.SRGBColorSpace;
-  backdrop.aspect = img.width / img.height;
-  scene.background = backdrop.texture;
-  fitBackdrop();
-});
-scene.background = new THREE.Color(0x05080a);
+// ------------------------------------------------------------------ light
+scene.add(new THREE.HemisphereLight(0x8fb8d8, 0x061220, 0.9));
+const moon = new THREE.DirectionalLight(0xbcd7ff, 1.4);
+moon.position.set(-6, 8, 4);
+scene.add(moon);
 
-function fitBackdrop() {
-  const t = backdrop.texture;
-  if (!t) return;
-  const view = camera.aspect;
-  if (view > backdrop.aspect) { // wider than the image: crop top and bottom
-    t.repeat.set(1, backdrop.aspect / view);
-    t.offset.set(0, (1 - t.repeat.y) / 2);
-  } else { // narrower: crop the sides
-    t.repeat.set(view / backdrop.aspect, 1);
-    t.offset.set((1 - t.repeat.x) / 2, 0);
-  }
+// ------------------------------------------------------------------ the island
+// A small value-noise (no library): smooth random hills, the same every load (seeded).
+function hash(x, y) {
+  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+function noise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x, y) {
+  let f = 0, amp = 0.5, freq = 1;
+  for (let i = 0; i < 4; i++) { f += amp * noise(x * freq, y * freq); amp *= 0.5; freq *= 2.03; }
+  return f;
 }
 
-// ------------------------------------------------------------------ the room
-scene.add(new THREE.HemisphereLight(0x9fdcff, 0x06090b, 0.55));
-const key = new THREE.DirectionalLight(0xdff6ff, 1.1);
-key.position.set(2.5, 5, 6);
-scene.add(key);
-const rim = new THREE.PointLight(0x2fe0c0, 30, 12, 2);
-rim.position.set(0, 3, -2.8);
-scene.add(rim);
+const CITY_SPOTS = [[-2.7, 0.5], [2.7, -0.3], [0.2, -2.4]]; // x, z on the island (a third site fits too)
+const MAST = new THREE.Vector2(0, 1.1); // where the AI's radar mast stands
 
-// The floor: raised-floor metal tiles drawn in code (brushed plates, seams, corner screws).
-function floorTexture() {
-  const c = document.createElement("canvas");
-  c.width = c.height = 512;
-  const ctx = c.getContext("2d");
-  ctx.fillStyle = "#1c242a";
-  ctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 1400; i++) { // brushed-metal streaks
-    const y = Math.random() * 512;
-    ctx.strokeStyle = `rgba(${Math.random() < 0.5 ? "255,255,255" : "0,0,0"},${0.02 + Math.random() * 0.04})`;
-    ctx.beginPath(); ctx.moveTo(Math.random() * 512, y); ctx.lineTo(Math.random() * 512, y + (Math.random() - 0.5) * 2); ctx.stroke();
-  }
-  ctx.strokeStyle = "rgba(0,0,0,0.75)"; // the seams between tiles
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, 506, 506);
-  ctx.strokeStyle = "rgba(120,220,200,0.08)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(8, 8, 496, 496);
-  ctx.fillStyle = "rgba(0,0,0,0.6)";
-  for (const [x, y] of [[26, 26], [486, 26], [26, 486], [486, 486]]) { ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill(); }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(20, 20); // 2 m tiles over a 40 m floor
-  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  return tex;
+function height(x, z) {
+  const e = Math.sqrt((x / 6.4) ** 2 + (z / 3.9) ** 2); // 0 in the middle, 1 at the coast
+  const island = THREE.MathUtils.smoothstep(1.05, 0.3, e);
+  let h = (fbm(x * 0.38 + 3, z * 0.38 + 7) * 0.9 + 0.1) * island;
+  for (const [cx, cz] of CITY_SPOTS) h += 0.55 * Math.exp(-((x - cx) ** 2 + (z - cz) ** 2) / 1.1) * island;
+  return h - 0.32 * (1 - island) - 0.06;
 }
-// The mirror: a reflecting plane just under the floor; the metal tiles on top are partly
-// see-through, so the racks and their lights show in the floor like on polished tiles.
-const mirror = new Reflector(new THREE.PlaneGeometry(40, 40), {
-  textureWidth: 1024, textureHeight: 1024, color: 0x5a6670, clipBias: 0.003,
-});
-mirror.rotation.x = -Math.PI / 2;
-mirror.position.y = -0.002;
-scene.add(mirror);
-const floorMat = new THREE.MeshStandardMaterial({
-  map: floorTexture(), roughness: 0.4, metalness: 0.6, transparent: true, opacity: 0.8,
-});
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), floorMat);
-floor.rotation.x = -Math.PI / 2;
-scene.add(floor);
-const grid = new THREE.GridHelper(40, 50, 0x2fe0c0, 0x1b2a30);
-grid.material.transparent = true;
-grid.material.opacity = 0.22;
-grid.position.y = 0.002;
-scene.add(grid);
 
-// a soft dark patch under each rack (a "contact shadow" without the cost of real shadows)
-const shadowTexture = (() => {
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  const ctx = c.getContext("2d");
-  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
-  g.addColorStop(0, "rgba(0,0,0,0.85)");
-  g.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
-})();
-
-// ------------------------------------------------------------------ a rack
-const LED_ROWS = 5;
-const LED_COLS = 6;
-const RACK = { w: 1.5, h: 2.4, d: 0.95 };
-const SCREEN = { w: 1.36, h: 1.02, y: 1.75 }; // 4:3, like the canvas it shows
-
-function makeRack(host, x) {
-  const group = new THREE.Group();
-  group.position.x = x;
-  scene.add(group);
-
-  const metal = new THREE.MeshStandardMaterial({ color: 0x161c21, roughness: 0.35, metalness: 0.85 });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(RACK.w, RACK.h, RACK.d), metal);
-  body.position.y = RACK.h / 2;
-  group.add(body);
-
-  const edges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(body.geometry),
-    new THREE.LineBasicMaterial({ color: C.risk, transparent: true, opacity: 0.35 }),
-  );
-  edges.position.copy(body.position);
-  group.add(edges);
-
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(RACK.w * 2.1, RACK.d * 2.6),
-    new THREE.MeshBasicMaterial({ map: shadowTexture, transparent: true, depthWrite: false }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.004;
-  group.add(shadow);
-
-  // the front screen: the site's monitor, drawn on a canvas
-  const canvas = document.createElement("canvas");
-  canvas.width = 1024;
-  canvas.height = 768;
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const front = RACK.d / 2;
-  const bezel = new THREE.Mesh(
-    new THREE.PlaneGeometry(SCREEN.w + 0.08, SCREEN.h + 0.08),
-    new THREE.MeshStandardMaterial({ color: 0x050708, roughness: 0.2, metalness: 0.4 }),
-  );
-  bezel.position.set(0, SCREEN.y, front + 0.004);
-  group.add(bezel);
-  const screen = new THREE.Mesh(
-    new THREE.PlaneGeometry(SCREEN.w, SCREEN.h),
-    new THREE.MeshBasicMaterial({ map: texture, toneMapped: false, color: 0xd4d4d4 }), // under the glow threshold: text stays sharp
-  );
-  screen.position.set(0, SCREEN.y, front + 0.008);
-  group.add(screen);
-
-  // blade servers with activity LEDs
-  const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1f262c, roughness: 0.5, metalness: 0.7 });
-  for (let r = 0; r < LED_ROWS; r++) {
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(RACK.w - 0.16, 0.115, 0.03), bladeMat);
-    blade.position.set(0, 0.26 + r * 0.155, front + 0.012);
-    group.add(blade);
+// a topographic map: height bands in steps, faceted, from shallow blue to snowy grey
+const BANDS = ["#0f2d44", "#16405a", "#1e5270", "#2b6584", "#3f7a97", "#5c92ab", "#86afc2"].map((c) => new THREE.Color(c));
+const terrainGeo = new THREE.PlaneGeometry(16, 10, 170, 110);
+terrainGeo.rotateX(-Math.PI / 2);
+{
+  const pos = terrainGeo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const h = height(x, z);
+    pos.setY(i, h);
+    const band = BANDS[Math.max(0, Math.min(BANDS.length - 1, Math.floor(h / 0.14)))];
+    colors.set([band.r, band.g, band.b], i * 3);
   }
-  const leds = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.03, 0.03, 0.012),
-    new THREE.MeshBasicMaterial({ toneMapped: false }),
-    LED_ROWS * LED_COLS,
-  );
-  const m = new THREE.Matrix4();
-  for (let r = 0; r < LED_ROWS; r++) {
-    for (let c = 0; c < LED_COLS; c++) {
-      m.makeTranslation(0.32 + c * 0.055, 0.26 + r * 0.155, front + 0.032);
-      leds.setMatrixAt(r * LED_COLS + c, m);
-      leds.setColorAt(r * LED_COLS + c, new THREE.Color(0x0c1a14));
+  terrainGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  terrainGeo.computeVertexNormals();
+}
+const terrain = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, metalness: 0.05 }));
+scene.add(terrain);
+
+// the sea: a dark mirror around the island (it reflects the lightning and the city lights)
+const sea = new Reflector(new THREE.PlaneGeometry(60, 60), { textureWidth: 1024, textureHeight: 1024, color: 0x3a5468, clipBias: 0.003 });
+sea.rotation.x = -Math.PI / 2;
+scene.add(sea);
+const seaTint = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshBasicMaterial({ color: 0x06182a, transparent: true, opacity: 0.55, depthWrite: false }));
+seaTint.rotation.x = -Math.PI / 2;
+seaTint.position.y = 0.005;
+scene.add(seaTint);
+
+// map grid: latitude/longitude lines on the sea
+const graticule = new THREE.GridHelper(40, 40, 0x2f5674, 0x1a3550);
+graticule.material.transparent = true;
+graticule.material.opacity = 0.35;
+graticule.position.y = 0.01;
+scene.add(graticule);
+
+// ------------------------------------------------------------------ textures drawn in code
+function canvasTexture(size, draw) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  draw(c.getContext("2d"), size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+// a soft cloud puff: a few overlapping blurred circles
+const puffTexture = canvasTexture(128, (ctx, s) => {
+  for (let i = 0; i < 7; i++) {
+    const x = s / 2 + (Math.random() - 0.5) * s * 0.35;
+    const y = s / 2 + (Math.random() - 0.5) * s * 0.25;
+    const r = s * (0.18 + Math.random() * 0.16);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, "rgba(255,255,255,0.55)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+  }
+});
+// lit windows for the buildings
+const windowsTexture = canvasTexture(64, (ctx, s) => {
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, s, s);
+  for (let y = 4; y < s - 4; y += 7) {
+    for (let x = 4; x < s - 4; x += 6) {
+      if (Math.random() < 0.55) { ctx.fillStyle = Math.random() < 0.8 ? "#ffd59a" : "#cfe8ff"; ctx.fillRect(x, y, 3, 4); }
     }
   }
-  group.add(leds);
+});
+// a radar echo: a soft blob, brightest in the middle
+const echoTexture = canvasTexture(128, (ctx, s) => {
+  const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0, "rgba(255,255,255,0.95)");
+  g.addColorStop(0.45, "rgba(255,255,255,0.45)");
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, s);
+});
+// the radar sweep: a bright leading edge fading behind it
+const sweepTexture = canvasTexture(256, (ctx, s) => {
+  const g = ctx.createConicGradient(0, s / 2, s / 2);
+  g.addColorStop(0, "rgba(143,216,255,0.42)");
+  g.addColorStop(0.05, "rgba(143,216,255,0.1)");
+  g.addColorStop(0.11, "rgba(143,216,255,0)");
+  g.addColorStop(1, "rgba(143,216,255,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(s / 2, s / 2, s / 2, 0, Math.PI * 2);
+  ctx.fill();
+});
 
-  // status strips on both front edges, the beacon on top, and the light it throws on the floor
-  const statusMat = new THREE.MeshBasicMaterial({ color: C.risk, toneMapped: false });
-  for (const side of [-1, 1]) {
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.025, RACK.h - 0.12, 0.025), statusMat);
-    strip.position.set(side * (RACK.w / 2 - 0.03), RACK.h / 2, front + 0.015);
-    group.add(strip);
+// ------------------------------------------------------------------ the AI: a radar mast
+const mastBase = height(MAST.x, MAST.y);
+const mastMat = new THREE.MeshStandardMaterial({ color: 0x9fb7c9, roughness: 0.4, metalness: 0.7 });
+const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.06, RADAR_Y - mastBase, 10), mastMat);
+mast.position.set(MAST.x, mastBase + (RADAR_Y - mastBase) / 2, MAST.y);
+scene.add(mast);
+const dome = new THREE.Mesh(new THREE.SphereGeometry(0.12, 24, 16), new THREE.MeshBasicMaterial({ color: 0xbfe6ff, toneMapped: false }));
+dome.position.set(MAST.x, RADAR_Y, MAST.y);
+scene.add(dome);
+
+const radar = new THREE.Group(); // range rings, the sweep and the echoes, centred on the mast
+radar.position.set(MAST.x, RADAR_Y, MAST.y);
+scene.add(radar);
+const ringMat = new THREE.LineBasicMaterial({ color: 0x8fd8ff, transparent: true, opacity: 0.16 });
+for (const r of [1.4, 2.8, 4.2]) {
+  const pts = Array.from({ length: 97 }, (_, i) => new THREE.Vector3(Math.cos((i / 96) * Math.PI * 2) * r, 0, Math.sin((i / 96) * Math.PI * 2) * r));
+  radar.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), ringMat));
+}
+const sweep = new THREE.Mesh(
+  new THREE.CircleGeometry(4.6, 96),
+  new THREE.MeshBasicMaterial({ map: sweepTexture, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
+);
+sweep.rotation.x = -Math.PI / 2;
+radar.add(sweep);
+
+const aiLabel = document.createElement("div");
+aiLabel.className = "core-label";
+aiLabel.textContent = "The AI (radar)";
+aiLabel.title = "The AI reads both sites every 15 seconds and forecasts failures, like a weather radar";
+labels.append(aiLabel);
+
+// ------------------------------------------------------------------ a city with its weather
+const CLOUD_PUFFS = 46;
+const RAIN = 260;
+const BUILDINGS = 16;
+
+function makeCity(host, index) {
+  const [cx, cz] = CITY_SPOTS[index % CITY_SPOTS.length];
+  const ground = height(cx, cz);
+  const group = new THREE.Group();
+  group.position.set(cx, 0, cz);
+  scene.add(group);
+
+  // buildings with lit windows (their brightness tells the status: dark = outage)
+  const windows = new THREE.MeshStandardMaterial({
+    color: 0x14222e, roughness: 0.6, metalness: 0.3, emissive: 0xffffff, emissiveMap: windowsTexture, emissiveIntensity: 1.6,
+  });
+  const blocks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), windows, BUILDINGS);
+  const m = new THREE.Matrix4();
+  let tallest = { h: 0, x: 0, z: 0 };
+  for (let i = 0; i < BUILDINGS; i++) {
+    const a = (i / BUILDINGS) * Math.PI * 2 + Math.random() * 0.4;
+    const r = Math.sqrt(Math.random()) * 0.6;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    const h = 0.16 + Math.random() * 0.42 * (1 - r);
+    const w = 0.12 + Math.random() * 0.1;
+    const y = height(cx + x, cz + z);
+    m.compose(new THREE.Vector3(x, y + h / 2 - 0.02, z), new THREE.Quaternion(), new THREE.Vector3(w, h, w));
+    blocks.setMatrixAt(i, m);
+    if (h > tallest.h) tallest = { h: y + h, x, z };
   }
-  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.14, 24), statusMat);
-  beacon.position.set(0, RACK.h + 0.07, 0);
-  group.add(beacon);
-  const glow = new THREE.PointLight(C.risk, 6, 3.2, 2);
-  glow.position.set(0, 0.35, front + 0.55);
+  group.add(blocks);
+  const glow = new THREE.PointLight(0xffc98a, 2.2, 2.2, 2);
+  glow.position.set(0, ground + 0.35, 0);
   group.add(glow);
-  const halo = new THREE.PointLight(C.risk, 4, 2.5, 2);
-  halo.position.set(0, RACK.h + 0.35, 0.2);
-  group.add(halo);
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 12), new THREE.MeshBasicMaterial({ color: STATUS_COLOR.healthy, toneMapped: false }));
+  beacon.position.set(tallest.x, tallest.h + 0.05, tallest.z);
+  group.add(beacon);
 
-  const label = makeLabel(host);
-  return { host, group, canvas, ctx: canvas.getContext("2d"), texture, leds, statusMat, edges, glow, halo,
-    label, status: "unknown", cpu: 0, lit: new Uint8Array(LED_ROWS * LED_COLS) };
+  // the radar echo under the cloud, on the radar layer
+  const echo = new THREE.Mesh(
+    new THREE.CircleGeometry(1.05, 48),
+    new THREE.MeshBasicMaterial({ map: echoTexture, color: radarColor(0), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }),
+  );
+  echo.rotation.x = -Math.PI / 2;
+  echo.position.set(cx, RADAR_Y + 0.01, cz);
+  scene.add(echo);
+
+  // the cloud: puffs (sprites) that appear, grow and darken as the risk rises
+  const cloud = new THREE.Group();
+  cloud.position.set(cx, CLOUD_Y, cz);
+  scene.add(cloud);
+  const puffs = [];
+  for (let i = 0; i < CLOUD_PUFFS; i++) {
+    const mat = new THREE.SpriteMaterial({ map: puffTexture, transparent: true, depthWrite: false, opacity: 0 });
+    const s = new THREE.Sprite(mat);
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.random());
+    s.userData = { a, r, y: (Math.random() - 0.3) * 0.35, size: 0.7 + Math.random() * 0.7, order: Math.random() };
+    cloud.add(s);
+    puffs.push(s);
+  }
+  puffs.sort((p, q) => p.userData.order - q.userData.order); // the first puffs show at low risk
+
+  // rain: short falling lines between the cloud and the ground
+  const rainPos = new Float32Array(RAIN * 6);
+  for (let i = 0; i < RAIN; i++) resetDrop(rainPos, i, ground, true);
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute("position", new THREE.BufferAttribute(rainPos, 3));
+  const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: 0x9fc6e2, transparent: true, opacity: 0 }));
+  rain.position.set(cx, 0, cz);
+  scene.add(rain);
+
+  // lightning: a jagged bolt and a flash of light inside the cloud
+  const bolt = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xe8f3ff, toneMapped: false }));
+  bolt.visible = false;
+  scene.add(bolt);
+  const flash = new THREE.PointLight(0xcfe6ff, 0, 7, 1.6);
+  flash.position.set(cx, CLOUD_Y - 0.2, cz);
+  scene.add(flash);
+
+  const card = makeCard(host);
+  return {
+    host, cx, cz, ground, windows, glow, beacon, echo, cloud, puffs, rain, rainPos, bolt, flash, card,
+    status: "unknown", risk: 0, shown: 0, echoBoost: 0, nextBolt: 0, boltOff: 0,
+  };
 }
 
-// ------------------------------------------------------------------ HTML labels under the racks
-function makeLabel(host) {
-  const el = document.createElement("div");
-  el.className = "rack-label";
-  el.id = `rack-label-${host}`;
-  el.dataset.status = "unknown";
-  const id = document.createElement("span");
-  id.className = "rack-label__id";
-  id.textContent = CODES[host] || host.toUpperCase();
-  const name = document.createElement("span");
-  name.className = "visually-hidden";
-  const pill = document.createElement("span");
-  pill.className = "pill";
-  const light = document.createElement("span");
-  light.className = "light";
-  light.setAttribute("aria-hidden", "true");
-  const word = document.createElement("span");
-  word.className = "pill__word";
-  pill.append(light, word);
-  const visit = document.createElement("a");
-  visit.className = "visit";
+function resetDrop(arr, i, ground, anywhere) {
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.sqrt(Math.random()) * 0.9;
+  const top = CLOUD_Y - 0.25;
+  const y = anywhere ? ground + Math.random() * (top - ground) : top;
+  const x = Math.cos(a) * r, z = Math.sin(a) * r;
+  arr.set([x, y, z, x - 0.01, y - 0.14, z], i * 6);
+}
+
+// ------------------------------------------------------------------ forecast cards (HTML)
+const ICONS = {
+  sun: '<circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+  cloud: '<path d="M7 18h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.4A3.4 3.4 0 0 0 7 18z"/>',
+  rain: '<path d="M7 15h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.4A3.4 3.4 0 0 0 7 15z"/><path d="M9 18l-1 2.5M13 18l-1 2.5M17 18l-1 2.5"/>',
+  storm: '<path d="M7 14h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.4A3.4 3.4 0 0 0 7 14z"/><path d="M12.5 13.5 10 18h3l-2 4"/>',
+  unknown: '<circle cx="12" cy="12" r="8"/><path d="M9.8 9.6a2.3 2.3 0 1 1 3 2.2c-.6.2-.8.6-.8 1.2M12 16v.1"/>',
+};
+
+function weatherOf(h) {
+  if (h.trained === false) return { icon: "unknown", word: "Still learning" };
+  if (h.status === "failing") return { icon: "storm", word: "Storm: site down" };
+  if (h.status === "at_risk") return { icon: "rain", word: "Storm warning" };
+  if (h.status === "unknown") return { icon: "unknown", word: "No data" };
+  return (h.risk || 0) >= 0.15 ? { icon: "cloud", word: "A few clouds" } : { icon: "sun", word: "Clear skies" };
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function makeCard(host) {
+  const card = el("article", "fc");
+  card.id = `fc-${host}`;
+  card.dataset.status = "unknown";
+  const head = el("header", "fc__head");
+  const name = el("span", "fc__name", "");
+  head.append(el("span", "fc__id", CODES[host] || host.toUpperCase()), name);
+  const now = el("p", "fc__now");
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("class", "fc__icon");
+  icon.setAttribute("aria-hidden", "true");
+  const cond = el("span", "fc__cond", "");
+  now.append(icon, cond);
+  const risk = el("p", "fc__risk");
+  const num = el("span", "fc__num", "--");
+  risk.append(num, el("span", "fc__pct", "%"));
+  const riskLabel = el("p", "fc__risklabel", "chance of failure in the next 30 min");
+  const spark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  spark.setAttribute("viewBox", "0 0 200 36");
+  spark.setAttribute("preserveAspectRatio", "none");
+  spark.setAttribute("class", "fc__spark");
+  spark.setAttribute("aria-hidden", "true");
+  spark.innerHTML = '<line class="fc__half" x1="0" y1="18" x2="200" y2="18"/><path class="fc__area"/><polyline class="fc__line"/>';
+  const stats = el("dl", "fc__stats");
+  const statEls = {};
+  for (const [key, label] of [["cpu", "CPU"], ["memory", "Memory"], ["disk", "Disk"]]) {
+    const d = el("div", `fc__stat fc__stat--${key}`);
+    const dd = el("dd", "", "--");
+    d.append(el("dt", "", label), dd);
+    stats.append(d);
+    statEls[key] = dd;
+  }
+  const outlook = el("p", "fc__outlook", "");
+  const visit = el("a", "visit");
   visit.target = "_blank";
   visit.rel = "noopener noreferrer";
   visit.hidden = true;
-  const more = document.createElement("span");
-  more.className = "visit__more";
-  more.textContent = " website"; // hidden on a phone-width scene: the button then reads "Open"
-  visit.append("Open", more);
-  el.append(id, name, pill, visit);
-  document.getElementById("scene-labels").append(el);
-  return { el, name, word, visit };
+  visit.append("Open", el("span", "visit__more", " website"));
+  card.append(head, now, risk, riskLabel, spark, stats, outlook, visit);
+  labels.append(card);
+  return { card, name, icon, cond, num, spark, statEls, outlook, visit };
 }
 
-function updateLabel(rack, h) {
-  const { el, name, word, visit } = rack.label;
-  el.dataset.status = h.status;
-  name.textContent = h.name;
-  el.title = h.name;
-  word.textContent = STATUS_WORDS[h.status] || h.status;
+function pct(v) { return v == null ? "--" : String(Math.round(v * 100)); }
+
+function updateCard(city, h) {
+  const c = city.card;
+  c.card.dataset.status = h.status;
+  c.card.classList.toggle("fc--learning", h.trained === false);
+  c.name.textContent = h.name;
+  const w = weatherOf(h);
+  c.icon.innerHTML = ICONS[w.icon];
+  c.cond.textContent = w.word;
+  c.num.textContent = h.trained === false ? "--" : pct(h.risk);
+  c.card.style.setProperty("--radar", h.trained === false ? "#5b7386" : radarColor(h.risk || 0));
+  for (const k of ["cpu", "memory", "disk"]) c.statEls[k].textContent = h[k] == null ? "--" : `${pct(h[k])}%`;
+  const soon = [["Disk", h.tte_disk_min], ["Memory", h.tte_memory_min]].filter(([, m]) => m != null).sort((a, b) => a[1] - b[1])[0];
+  c.outlook.textContent = h.status === "failing" ? `Right now: ${h.reason}`
+    : soon ? `${soon[0]} full in ${soon[1] < 90 ? `${Math.round(soon[1])} min` : `${(soon[1] / 60).toFixed(1)} h`}`
+      : h.reason || "Nothing is running out";
+  c.outlook.classList.toggle("fc__outlook--soon", Boolean(soon && soon[1] < 60) || h.status === "failing");
   const url = typeof h.url === "string" && /^https?:\/\//.test(h.url) ? h.url : null;
-  visit.hidden = !url;
-  if (url && visit.getAttribute("href") !== url) {
-    visit.href = url;
-    visit.title = `${url} (opens in a new tab)`;
-    visit.setAttribute("aria-label", `Open the ${h.name} in a new tab`);
+  c.visit.hidden = !url;
+  if (url && c.visit.getAttribute("href") !== url) {
+    c.visit.href = url;
+    c.visit.title = `${url} (opens in a new tab)`;
+    c.visit.setAttribute("aria-label", `Open the ${h.name} in a new tab`);
   }
-}
-
-const v = new THREE.Vector3();
-function placeLabels() {
-  const w = container.clientWidth;
-  const h = container.clientHeight;
-  // where each rack's foot lands on screen, left to right
-  const spots = [...racks.values()].map((rack) => {
-    v.set(rack.group.position.x, 0, RACK.d / 2 + 0.35).project(camera);
-    return { rack, x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, half: rack.label.el.offsetWidth / 2 };
-  }).sort((a, b) => a.x - b.x);
-  // when the room is turned, the labels can meet: push each pair apart around its middle
-  for (let i = 1; i < spots.length; i++) {
-    const a = spots[i - 1];
-    const b = spots[i];
-    const overlap = a.x + a.half + 10 - (b.x - b.half);
-    if (overlap > 0) { a.x -= overlap / 2; b.x += overlap / 2; }
-  }
-  for (const { rack, x, y, half } of spots) {
-    const cx = Math.max(half + 6, Math.min(w - half - 6, x)); // never off the edge
-    rack.label.el.style.transform = `translate(${Math.round(cx - half)}px, ${Math.round(Math.min(y + 6, h - 44))}px)`;
-  }
-  v.copy(CORE_POS).setY(CORE_POS.y + 0.6).project(camera);
-  coreLabel.style.transform = `translate(${Math.round((v.x * 0.5 + 0.5) * w - coreLabel.offsetWidth / 2)}px, ${Math.round((-v.y * 0.5 + 0.5) * h)}px)`;
-}
-
-// ------------------------------------------------------------------ the screen (2D canvas)
-function series(key, host) {
-  return ((history[key] || {})[host] || []);
-}
-
-function trace(ctx, pts, box, color, { fill = false, threshold = null } = {}) {
-  const { x, y, w, h } = box;
-  ctx.strokeStyle = C.grid;
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) { ctx.beginPath(); ctx.moveTo(x, y + (h * i) / 4); ctx.lineTo(x + w, y + (h * i) / 4); ctx.stroke(); }
-  for (let i = 0; i <= 10; i++) { ctx.beginPath(); ctx.moveTo(x + (w * i) / 10, y); ctx.lineTo(x + (w * i) / 10, y + h); ctx.stroke(); }
-  if (threshold != null) {
-    ctx.setLineDash([10, 12]);
-    ctx.strokeStyle = "rgba(238, 242, 244, 0.35)";
-    ctx.beginPath(); ctx.moveTo(x, y + h * (1 - threshold)); ctx.lineTo(x + w, y + h * (1 - threshold)); ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  if (pts.length < 2) return;
-  const t1 = Math.max(Date.now() / 1000 - 60, pts[pts.length - 1][0]);
-  const t0 = t1 - WINDOW_S;
-  const xy = pts.filter(([t]) => t >= t0).map(([t, val]) => [
-    x + ((t - t0) / WINDOW_S) * w, y + h * (1 - Math.max(0, Math.min(1, val))),
-  ]);
-  if (xy.length < 2) return;
-  if (fill) {
-    ctx.beginPath();
-    ctx.moveTo(xy[0][0], y + h);
-    for (const [px, py] of xy) ctx.lineTo(px, py);
-    ctx.lineTo(xy[xy.length - 1][0], y + h);
-    ctx.closePath();
-    ctx.fillStyle = `${color}2e`;
-    ctx.fill();
-  }
-  ctx.beginPath();
-  xy.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-  ctx.strokeStyle = color;
-  ctx.lineWidth = fill ? 5 : 4;
-  ctx.lineJoin = "round";
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 12;
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  const [lx, ly] = xy[xy.length - 1];
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.arc(lx, ly, 7, 0, Math.PI * 2); ctx.fill();
-}
-
-function drawScreen(rack, h) {
-  const { ctx, canvas } = rack;
-  const W = canvas.width;
-  const H = canvas.height;
-  const statusColor = STATUS_COLOR[h.status] || C.dim;
-  const learning = h.trained === false;
-  const riskColor = learning ? C.dim : h.status === "healthy" ? C.risk : statusColor;
-  ctx.fillStyle = C.screen;
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = statusColor;
-  ctx.fillRect(W * 0.2, 0, W * 0.6, 8); // the alarm bar
-
-  // header: code, name, status
-  ctx.fillStyle = C.ink;
-  ctx.fillRect(36, 34, 112, 52);
-  ctx.fillStyle = C.screen;
-  ctx.font = `700 38px ${TEXT_FONT}`;
-  ctx.textBaseline = "middle";
-  ctx.fillText(CODES[h.id] || h.id, 48, 61);
-  ctx.fillStyle = C.ink;
-  ctx.font = `600 40px ${TEXT_FONT}`;
-  ctx.fillText(h.name, 168, 52);
-  ctx.fillStyle = C.muted;
-  ctx.font = `400 28px ${TEXT_FONT}`;
-  ctx.fillText((h.reason || "").slice(0, 46), 168, 88);
-  ctx.textAlign = "right";
-  ctx.fillStyle = statusColor;
-  ctx.font = `700 40px ${TEXT_FONT}`;
-  ctx.fillText(STATUS_WORDS[h.status] || h.status, W - 36, 58);
-  ctx.textAlign = "left";
-
-  // failure risk: label, trace, big number
-  ctx.fillStyle = riskColor;
-  ctx.font = `600 28px ${TEXT_FONT}`;
-  ctx.fillText("Failure risk", 36, 136);
-  ctx.fillStyle = C.dim;
-  ctx.font = `400 24px ${TEXT_FONT}`;
-  ctx.fillText("next 30 min", 200, 137);
-  trace(ctx, learning ? [] : series("risk", h.id), { x: 36, y: 160, w: 680, h: 200 }, riskColor, { fill: true, threshold: 0.5 });
-  ctx.textAlign = "right";
-  ctx.fillStyle = riskColor;
-  ctx.font = `700 168px ${NUM_FONT}`;
-  const risk = learning || h.risk == null ? "--" : String(Math.round(h.risk * 100));
-  const unitW = 46;
-  ctx.fillText(risk, W - 36 - unitW, 268);
-  ctx.font = `600 52px ${NUM_FONT}`;
-  ctx.fillText("%", W - 36, 300);
-  ctx.textAlign = "left";
-
-  // CPU, memory, disk
-  const rows = [["CPU", "cpu", C.cpu], ["Memory", "memory", C.memory], ["Disk", "disk", C.disk]];
-  rows.forEach(([label, key, color], i) => {
-    const y = 400 + i * 108;
-    const val = h[key];
-    const c = val != null && val >= 0.95 ? C.alarm : val != null && val >= 0.8 ? C.caution : color;
-    ctx.strokeStyle = "rgba(42, 49, 56, 0.8)";
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(36, y - 14); ctx.lineTo(W - 36, y - 14); ctx.stroke();
-    ctx.fillStyle = c;
-    ctx.font = `600 26px ${TEXT_FONT}`;
-    ctx.fillText(label, 36, y + 10);
-    trace(ctx, series(key, h.id), { x: 36, y: y + 28, w: 680, h: 58 }, c);
-    ctx.textAlign = "right";
-    ctx.font = `600 86px ${NUM_FONT}`;
-    ctx.fillText(val == null ? "--" : String(Math.round(val * 100)), W - 36 - 34, y + 58);
-    ctx.font = `600 34px ${NUM_FONT}`;
-    ctx.fillText("%", W - 36, y + 64);
-    ctx.textAlign = "left";
-  });
-
-  // footer: forecast + API
-  const soon = [["Disk", h.tte_disk_min], ["Memory", h.tte_memory_min]].filter(([, mins]) => mins != null).sort((a, b) => a[1] - b[1])[0];
-  ctx.font = `400 26px ${TEXT_FONT}`;
-  ctx.fillStyle = soon ? (soon[1] < 60 ? C.caution : C.ink) : C.risk;
-  const fc = soon ? `${soon[0]} full in ${soon[1] < 90 ? `${Math.round(soon[1])} min` : `${(soon[1] / 60).toFixed(1)} h`}` : "Nothing is running out";
-  ctx.fillText(fc, 36, H - 30);
-  ctx.textAlign = "right";
-  ctx.fillStyle = C.muted;
-  ctx.fillText(h.app_up === 1 ? `API ${h.req_rate != null ? h.req_rate.toFixed(1) : "?"} req/s` : "API not answering", W - 36, H - 30);
-  ctx.textAlign = "left";
-  rack.texture.needsUpdate = true;
-}
-
-// ------------------------------------------------------------------ the AI core + data cables
-const CORE_POS = new THREE.Vector3(0, 1.55, -1.7);
-const core = new THREE.Group();
-core.position.copy(CORE_POS);
-scene.add(core);
-const coreColor = new THREE.Color(C.risk);
-const shell = new THREE.LineSegments(
-  new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.3, 1)),
-  new THREE.LineBasicMaterial({ color: C.risk, transparent: true, opacity: 0.75, toneMapped: false }),
-);
-core.add(shell);
-const heart = new THREE.Mesh(
-  new THREE.IcosahedronGeometry(0.12, 2),
-  new THREE.MeshBasicMaterial({ color: C.risk, toneMapped: false }),
-);
-core.add(heart);
-const ring = new THREE.Mesh(
-  new THREE.TorusGeometry(0.4, 0.006, 8, 96),
-  new THREE.MeshBasicMaterial({ color: C.risk, transparent: true, opacity: 0.6, toneMapped: false }),
-);
-ring.rotation.x = Math.PI / 2.3;
-core.add(ring);
-const coreLight = new THREE.PointLight(C.risk, 3, 2.2, 2);
-core.add(coreLight);
-const pillar = new THREE.Mesh( // the plinth the core floats above
-  new THREE.CylinderGeometry(0.28, 0.36, 0.12, 32),
-  new THREE.MeshStandardMaterial({ color: 0x11171b, roughness: 0.3, metalness: 0.8 }),
-);
-pillar.position.set(CORE_POS.x, 0.06, CORE_POS.z);
-scene.add(pillar);
-
-const coreLabel = document.createElement("div");
-coreLabel.className = "core-label";
-coreLabel.textContent = "The AI";
-coreLabel.title = "The AI: it reads both sites every 15 seconds and predicts failures";
-document.getElementById("scene-labels").append(coreLabel);
-
-const PACKETS = 5;
-const cableMat = new THREE.MeshStandardMaterial({ color: 0x0d1215, roughness: 0.5, metalness: 0.6 });
-const packetGeo = new THREE.SphereGeometry(0.035, 12, 12);
-function makeCable(rackX) {
-  // from the back of the rack, along the floor, then up into the plinth under the core
-  const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(rackX * 0.82, 0.03, -RACK.d / 2),
-    new THREE.Vector3(rackX * 0.55, 0.03, -1.0),
-    new THREE.Vector3(rackX * 0.18, 0.03, CORE_POS.z + 0.1),
-    new THREE.Vector3(CORE_POS.x, 0.12, CORE_POS.z),
-  ]);
-  scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.03, 8), cableMat));
-  const mat = new THREE.MeshBasicMaterial({ color: C.risk, toneMapped: false });
-  const packets = Array.from({ length: PACKETS }, () => {
-    const m = new THREE.Mesh(packetGeo, mat);
-    scene.add(m);
-    return m;
-  });
-  return { curve, mat, packets };
+  // the last 30 minutes of risk, like the hourly line of a weather app
+  const pts = ((history.risk || {})[h.id] || []);
+  const t1 = Math.max(Date.now() / 1000 - 60, pts.length ? pts[pts.length - 1][0] : 0);
+  const xy = h.trained === false ? [] : pts.filter(([t]) => t >= t1 - WINDOW_S).map(([t, val]) => [((t - (t1 - WINDOW_S)) / WINDOW_S) * 200, 34 - Math.max(0, Math.min(1, val)) * 32]);
+  c.spark.querySelector(".fc__line").setAttribute("points", xy.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+  c.spark.querySelector(".fc__area").setAttribute("d", xy.length > 1 ? `M${xy[0][0].toFixed(1)},36 ${xy.map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(" ")} L${xy[xy.length - 1][0].toFixed(1)},36Z` : "");
 }
 
 // ------------------------------------------------------------------ live data in
 function applyState() {
   if (!state || !state.hosts) return;
-  const hosts = state.hosts;
-  const gap = 2.4;
-  hosts.forEach((h, i) => {
-    if (!racks.has(h.id)) {
-      const x = (i - (hosts.length - 1) / 2) * gap;
-      racks.set(h.id, { ...makeRack(h.id, x), cable: makeCable(x) });
-    }
-    const rack = racks.get(h.id);
-    rack.cable.mat.color.set(STATUS_COLOR[h.status] || C.dim);
-    for (const pk of rack.cable.packets) pk.visible = h.status !== "failing"; // a down site sends nothing
-    rack.status = h.status;
-    rack.cpu = h.cpu || 0;
-    const color = new THREE.Color(STATUS_COLOR[h.status] || C.dim);
-    rack.statusMat.color.copy(color);
-    rack.edges.material.color.copy(color);
-    rack.glow.color.copy(color);
-    rack.halo.color.copy(color);
-    drawScreen(rack, h);
-    updateLabel(rack, h);
+  state.hosts.forEach((h, i) => {
+    if (!cities.has(h.id)) cities.set(h.id, makeCity(h.id, i));
+    const city = cities.get(h.id);
+    city.status = h.status;
+    // the weather follows the risk; a down site is a full storm; an untrained one stays calm
+    city.risk = h.status === "failing" ? 1 : h.trained === false ? 0 : Math.max(0, Math.min(1, h.risk || 0));
+    city.beacon.material.color.set(STATUS_COLOR[h.status] || STATUS_COLOR.unknown);
+    city.echo.material.color.set(radarColor(city.risk));
+    updateCard(city, h);
   });
-  // the core: the colour of the worst site; its pulse quickens with the highest risk
-  const rank = { failing: 3, at_risk: 2, healthy: 1, unknown: 0 };
-  const worst = hosts.reduce((a, h) => ((rank[h.status] || 0) > (rank[a] || 0) ? h.status : a), "unknown");
-  coreColor.set(STATUS_COLOR[worst] || C.dim);
-  shell.material.color.copy(coreColor);
-  heart.material.color.copy(coreColor);
-  ring.material.color.copy(coreColor);
-  coreLight.color.copy(coreColor);
-  core.userData.risk = Math.max(0, ...hosts.map((h) => (h.trained === false ? 0 : h.risk || 0)));
-  container.setAttribute("aria-label", "3D view of the sites: " + hosts.map((h) =>
-    `${h.name} ${STATUS_WORDS[h.status] || h.status}, failure risk ${h.risk == null ? "unknown" : `${Math.round(h.risk * 100)} percent`}`).join("; "));
+  const words = { healthy: "clear", at_risk: "storm warning", failing: "down", unknown: "no data" };
+  container.setAttribute("aria-label", "Forecast map: " + state.hosts.map((h) =>
+    `${h.name} ${words[h.status] || h.status}, ${h.risk == null ? "risk unknown" : `${Math.round(h.risk * 100)} percent chance of failure`}`).join("; "));
 }
-
 document.addEventListener("pmims:state", (e) => { state = e.detail; applyState(); });
 document.addEventListener("pmims:history", (e) => { history = e.detail || {}; applyState(); });
+
+// ------------------------------------------------------------------ placing the HTML on the map
+const leaders = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+leaders.setAttribute("class", "scene__leaders");
+leaders.setAttribute("aria-hidden", "true");
+labels.prepend(leaders);
+const v = new THREE.Vector3();
+function toScreen(x, y, z, w, h) {
+  v.set(x, y, z).project(camera);
+  return [(v.x * 0.5 + 0.5) * w, (-v.y * 0.5 + 0.5) * h];
+}
+function placeLabels() {
+  const w = container.clientWidth;
+  const h = container.clientHeight;
+  leaders.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const lines = [];
+  let i = 0;
+  for (const city of cities.values()) {
+    const card = city.card.card;
+    const [px, py] = toScreen(city.cx, city.ground + 0.45, city.cz, w, h);
+    // cards stand at the sides like callouts on a weather map; a thin line points to the city
+    const left = i % 2 === 0;
+    const cw = card.offsetWidth;
+    const ch = card.offsetHeight;
+    const x = left ? 12 : w - cw - 12;
+    const y = i < 2 ? 12 : Math.max(12, h - ch - 12);
+    card.style.transform = `translate(${x}px, ${y}px)`;
+    const ax = left ? x + cw : x;
+    const ay = y + Math.min(ch - 20, 46);
+    lines.push(`<polyline points="${ax.toFixed(0)},${ay.toFixed(0)} ${(left ? ax + 18 : ax - 18).toFixed(0)},${ay.toFixed(0)} ${px.toFixed(0)},${py.toFixed(0)}" data-status="${city.status}"/><circle cx="${px.toFixed(0)}" cy="${py.toFixed(0)}" r="3.5" data-status="${city.status}"/>`);
+    i++;
+  }
+  leaders.innerHTML = lines.join("");
+  const [ax, ay] = toScreen(MAST.x, RADAR_Y + 0.35, MAST.y, w, h);
+  aiLabel.style.transform = `translate(${Math.round(ax - aiLabel.offsetWidth / 2)}px, ${Math.round(ay - 26)}px)`;
+}
 
 // ------------------------------------------------------------------ animation
 const clock = new THREE.Clock();
 let intro = reduceMotion ? 1 : 0;
-let lastBlink = 0;
-const ledOn = new THREE.Color();
-const ledOff = new THREE.Color(0x0b1712);
-
-function blinkLeds(t) {
-  if (t - lastBlink < 0.12) return;
-  lastBlink = t;
-  for (const rack of racks.values()) {
-    // busier CPU -> more LEDs change each tick; a down site's LEDs go dark red
-    const activity = 0.04 + rack.cpu * 0.6;
-    ledOn.set(rack.status === "failing" ? C.alarm : C.risk);
-    for (let i = 0; i < rack.lit.length; i++) {
-      if (reduceMotion ? i % 3 === 0 : Math.random() < activity) rack.lit[i] = reduceMotion ? 1 : rack.lit[i] ^ 1;
-      rack.leds.setColorAt(i, rack.lit[i] ? ledOn : ledOff);
-    }
-    rack.leds.instanceColor.needsUpdate = true;
-  }
-}
-
-function pulse(rack, t) {
-  if (reduceMotion || rack.status === "healthy" || rack.status === "unknown") return 1;
-  if (rack.status === "failing") return Math.floor(t / 0.3) % 2 ? 0.25 : 1; // flashing
-  return 0.55 + 0.45 * Math.sin((t * Math.PI * 2) / 1.6); // pulsing
-}
-
 let lastDraw = 0;
+const cloudLight = new THREE.Color("#dfe9f2");
+const cloudDark = new THREE.Color("#2b3644");
+const tmp = new THREE.Color();
+
+function weather(city, t, dt) {
+  // ease towards the new risk, so a cloud builds up instead of jumping
+  city.shown += (city.risk - city.shown) * Math.min(1, dt * 1.5);
+  const r = reduceMotion ? city.risk : city.shown;
+
+  // clouds: more puffs, bigger, darker and lower with more risk
+  const visible = Math.round(5 + r * (CLOUD_PUFFS - 5));
+  tmp.copy(cloudLight).lerp(cloudDark, Math.min(1, r * 1.15));
+  city.puffs.forEach((p, i) => {
+    const u = p.userData;
+    const on = i < visible;
+    p.material.opacity += ((on ? 0.35 + r * 0.55 : 0) - p.material.opacity) * Math.min(1, dt * 2);
+    p.material.color.copy(tmp);
+    const spread = 0.55 + r * 0.6;
+    const a = u.a + (reduceMotion ? 0 : t * 0.04 * (u.r + 0.3));
+    p.position.set(Math.cos(a) * u.r * spread, u.y - r * 0.2, Math.sin(a) * u.r * spread * 0.8);
+    p.scale.setScalar(u.size * (0.7 + r * 0.7));
+  });
+
+  // rain from a warning upwards
+  const wet = THREE.MathUtils.smoothstep(r, 0.25, 0.6);
+  city.rain.material.opacity = wet * 0.55;
+  if (wet > 0 && !reduceMotion) {
+    const pos = city.rain.geometry.attributes.position;
+    for (let i = 0; i < RAIN; i++) {
+      const y = city.rainPos[i * 6 + 1] - dt * 5.5;
+      if (y < city.ground) resetDrop(city.rainPos, i, city.ground, false);
+      else { city.rainPos[i * 6 + 1] = y; city.rainPos[i * 6 + 4] = y - 0.14; }
+    }
+    pos.needsUpdate = true;
+  }
+
+  // lightning when the site is down (or the risk is very high)
+  const stormy = city.status === "failing" || r > 0.8;
+  if (stormy && !reduceMotion && t > city.nextBolt) {
+    const pts = [];
+    let x = (Math.random() - 0.5) * 0.6, z = (Math.random() - 0.5) * 0.6;
+    for (let y = CLOUD_Y - 0.25; y > city.ground; y -= 0.18) {
+      pts.push(new THREE.Vector3(city.cx + x, y, city.cz + z));
+      x += (Math.random() - 0.5) * 0.18;
+      z += (Math.random() - 0.5) * 0.18;
+    }
+    pts.push(new THREE.Vector3(city.cx + x, city.ground, city.cz + z));
+    city.bolt.geometry.dispose();
+    city.bolt.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    city.bolt.visible = true;
+    city.flash.intensity = 40;
+    city.boltOff = t + 0.09;
+    city.nextBolt = t + (city.status === "failing" ? 0.9 + Math.random() * 2 : 2.5 + Math.random() * 3.5);
+  }
+  if (city.bolt.visible && t > city.boltOff) city.bolt.visible = false;
+  city.flash.intensity *= 0.82;
+
+  // the city: lights on when fine, flickering on a warning, a blackout when down
+  const down = city.status === "failing";
+  const flicker = city.status === "at_risk" && !reduceMotion ? 0.75 + Math.random() * 0.35 : 1;
+  city.windows.emissiveIntensity += ((down ? 0.05 : 1.6 * flicker) - city.windows.emissiveIntensity) * Math.min(1, dt * 4);
+  city.glow.intensity = down ? 0.1 : 2.2 * flicker;
+  // the beacon on the tallest building blinks on a warning, flashes when down
+  const blinking = !reduceMotion && (down || city.status === "at_risk");
+  city.beacon.visible = !blinking || Math.floor(t / (down ? 0.3 : 0.7)) % 2 === 0;
+
+  // the radar echo: its colour is the risk; it lights up when the sweep passes over the city
+  city.echo.material.opacity = (0.12 + r * 0.55) * (1 + city.echoBoost);
+  city.echoBoost *= 0.93;
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
-  // draw only when the 3D view is on screen, and at most 30 times a second: the blinking and
-  // pulsing look the same, and the laptop's GPU does half the work
+  // draw only when the map is on screen, and at most 30 times a second
   if (document.hidden || root.dataset.view !== "3d" || !container.offsetParent) return;
   if (now - lastDraw < 32) return;
+  const dt = Math.min(0.1, (now - lastDraw) / 1000);
   lastDraw = now;
   const t = clock.getElapsedTime();
-  if (intro < 1) { // the one orchestrated moment: the camera glides in once (about 2 s)
-    intro = Math.min(1, t / 2);
+  if (intro < 1) { // the one orchestrated moment: coming down from the sky onto the map
+    intro = Math.min(1, t / 2.4);
     const e = 1 - (1 - intro) ** 3;
     camera.position.lerpVectors(START, HOME.pos, e);
   }
-  blinkLeds(t);
-  for (const rack of racks.values()) {
-    const p = pulse(rack, t);
-    rack.glow.intensity = 6 * p;
-    rack.halo.intensity = 4 * p;
-    rack.edges.material.opacity = 0.2 + 0.3 * p;
+  const sweepAngle = reduceMotion ? 0.6 : (t * 0.9) % (Math.PI * 2); // one turn every ~7 s
+  sweep.rotation.z = sweepAngle;
+  for (const city of cities.values()) {
+    // light the echo when the sweep's leading edge passes over the city
+    const ang = Math.atan2(-(city.cz - MAST.y), city.cx - MAST.x);
+    const diff = Math.abs(((sweepAngle - ((ang + Math.PI * 2) % (Math.PI * 2))) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+    if (diff < 0.12 && !reduceMotion) city.echoBoost = 1.2;
+    weather(city, t, dt);
   }
-  if (!reduceMotion) {
-    const risk = core.userData.risk || 0;
-    shell.rotation.y = t * 0.35;
-    shell.rotation.x = t * 0.12;
-    ring.rotation.z = -t * 0.5;
-    core.position.y = CORE_POS.y + Math.sin(t * 1.3) * 0.05;
-    const beat = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * (0.4 + risk * 1.6)); // faster with more risk
-    heart.scale.setScalar(0.85 + beat * 0.3);
-    coreLight.intensity = 2 + beat * 2.5;
-  }
-  for (const rack of racks.values()) { // data packets flowing from each site to the AI
-    const { curve, packets } = rack.cable;
-    packets.forEach((pk, i) => {
-      const u = reduceMotion ? i / PACKETS : (t * 0.22 + i / PACKETS) % 1;
-      curve.getPointAt(u, pk.position);
-      pk.position.y += 0.03;
-    });
-  }
+  dome.scale.setScalar(reduceMotion ? 1 : 1 + 0.12 * Math.sin(t * 3));
   controls.update();
   composer.render();
   placeLabels();
@@ -663,36 +607,30 @@ function resize() {
   renderer.setSize(w, h, false);
   composer.setSize(w, h);
   camera.aspect = w / h;
-  // keep both racks in view on narrow screens: move the camera back (both racks need ~4.6 m
-  // of width; at 5.2 m away the 34-degree view is that wide once the scene is 1.5x wider than tall)
-  const back = Math.min(Math.max(1, 1.5 / (w / h)), 2.2);
-  HOME.pos.set(0, 1.8, 5.2 * back);
-  controls.maxDistance = Math.max(9.5, 5.2 * back + 1);
+  // narrow screens: step back so the whole island stays in view
+  const back = Math.min(Math.max(1, 1.9 / (w / h)), 2.2);
+  HOME.pos.set(0, 6.0 * back, 9.4 * back);
+  controls.maxDistance = Math.max(17, 11.2 * back + 2);
   camera.updateProjectionMatrix();
-  fitBackdrop();
 }
 new ResizeObserver(resize).observe(container);
 
 document.getElementById("scene-reset").addEventListener("click", () => {
-  intro = reduceMotion ? 1 : 0.35;
-  camera.position.copy(reduceMotion ? HOME.pos : camera.position);
   controls.target.copy(HOME.target);
-  if (reduceMotion) controls.update();
-  else {
-    const from = camera.position.clone();
-    let k = 0;
-    const step = () => {
-      k = Math.min(1, k + 0.05);
-      camera.position.lerpVectors(from, HOME.pos, 1 - (1 - k) ** 3);
-      if (k < 1) requestAnimationFrame(step);
-    };
-    intro = 1;
-    step();
-  }
+  if (reduceMotion) { camera.position.copy(HOME.pos); controls.update(); return; }
+  const from = camera.position.clone();
+  let k = 0;
+  const step = () => {
+    k = Math.min(1, k + 0.05);
+    camera.position.lerpVectors(from, HOME.pos, 1 - (1 - k) ** 3);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  intro = 1;
+  step();
 });
 
 applyState();
 resize();
-root.dataset.scene = "ready"; // CSS switches the live view to the 3D scene
+root.dataset.scene = "ready"; // CSS switches the live view to the map
 document.dispatchEvent(new CustomEvent("pmims:view"));
 requestAnimationFrame(frame);
