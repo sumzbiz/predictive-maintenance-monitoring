@@ -622,4 +622,6 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   forecast map. Big numbers light and large like a weather app. Brand mark: a radar.
 - Words: status Clear / Storm warning / Down; "Chance of failure"; tour rewritten.
 - Checked in the browser: normal, warning and down looks (fake state in the page only), every
-  tab, no console errors. `static/art/server-room.jpg` is no longer used (owner to decide).
+  tab, no console errors. The Pollinations backdrop
+  (`static/art/server-room.jpg` + its credits) was no longer used and was removed (owner's decision);
+  every picture on the page is now drawn in code.
