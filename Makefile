@@ -18,7 +18,6 @@ export AWS_PROFILE AWS_REGION
 
 CLIENS_DIR   ?= Cliens-main
 CLIENS_TF    := $(CLIENS_DIR)/infra/aws
-TF_BOOTSTRAP := infra/bootstrap
 TARGETS_DIR  := monitoring/prometheus/targets
 # Re-enter the repo by absolute path at the start of a command. Docker Desktop re-mounts
 # /mnt/d inside WSL the first time it bind-mounts a new path; a running `make` is then left
@@ -67,10 +66,9 @@ $(BIN)/activate: requirements-dev.txt
 lint: $(BIN)/activate ## Run every pre-commit hook on all files
 	$(IN_REPO) $(BIN)/pre-commit run --all-files
 
-fmt: $(BIN)/activate ## Auto-format Python and Terraform
+fmt: $(BIN)/activate ## Auto-format Python
 	$(BIN)/ruff format .
 	$(BIN)/ruff check --fix .
-	@command -v terraform >/dev/null && terraform fmt -recursive infra 2>/dev/null || true
 
 test: $(BIN)/activate ## Run unit tests with coverage
 	$(IN_REPO) $(BIN)/pytest --cov --cov-report=term-missing
@@ -223,7 +221,7 @@ experiments: $(BIN)/activate ## Re-run the after-effect + drift-guard experiment
 # CLIENS on AWS - its own Terraform + deploy script (Cliens-main/infra/aws, deploy/deploy.sh).
 # apply and destroy always ask for a typed confirmation.
 # ---------------------------------------------------------------------
-.PHONY: plan apply deploy smoke destroy destroy-bootstrap
+.PHONY: plan apply deploy smoke destroy
 plan: ## terraform plan for the CLIENS site (writes Cliens-main/infra/aws/tfplan)
 	terraform -chdir=$(CLIENS_TF) init -input=false
 	terraform -chdir=$(CLIENS_TF) plan -input=false -out=tfplan
@@ -248,10 +246,6 @@ destroy: ## Tear down the CLIENS site on AWS (asks for confirmation; the site go
 	terraform -chdir=$(CLIENS_TF) destroy
 	@echo '[]' > $(TARGETS_DIR)/live-probe.json
 	@echo "Done. PMIMS keeps watching the test copy; the live site's board will show it down."
-
-destroy-bootstrap: ## Delete the old PMIMS remote-state bucket + lock table (left from the removed PMIMS AWS environment)
-	$(call confirm,destroy,This DELETES the old PMIMS Terraform state bucket and lock table.)
-	terraform -chdir=$(TF_BOOTSTRAP) destroy -auto-approve
 
 # ---------------------------------------------------------------------
 # Housekeeping

@@ -546,8 +546,10 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   `pmims-tflock`, SSM parameters `/pmims/grafana_admin_password` and `/pmims/slack_webhook_url`.
   Checked first that nothing used them (CLIENS keeps its Terraform state locally). Kept: the
   live site and its `pmims-cliens-*` IAM role, the `pmims-deployer` user and its policy.
-- Still in the repository: `infra/bootstrap` (the Terraform that created them), `make
-  destroy-bootstrap` and the CI job that validates it - now dead code, to be removed.
+- Then removed from the repository (owner request): `infra/bootstrap` (the Terraform that
+  created them; kept in the tag `lab-final`), `make destroy-bootstrap`, the CI Terraform job and
+  the Terraform format hook. No Terraform is left in this repository; the CLIENS site's lives in
+  its own repository.
 
 ### Control Room redesign (owner request, 2026-12-05)
 - New look: a bedside patient monitor per site (failure risk, CPU, memory and disk waveforms of
