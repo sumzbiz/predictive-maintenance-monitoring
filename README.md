@@ -189,3 +189,7 @@ docs/          architecture, results, runbook, demo script, design notes
 PMIMS was first built and evaluated on a simulated lab of two sample servers, locally and on
 its own EC2 instances. That lab is kept at the git tag `lab-final`, and its results are in
 RESULTS.md sections 1–6.
+
+## Author
+
+**Suman N**: [LinkedIn](https://in.linkedin.com/in/sumannagaraj) · [AWS Builder Center](https://builder.aws.com/community/@suman66)
