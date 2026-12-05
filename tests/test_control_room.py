@@ -369,13 +369,18 @@ def test_3d_view_files_are_served_from_the_project(monkeypatch):
     with TestClient(main.app) as client:
         page = client.get("/").text
         assert '"three": "/static/vendor/three/three.module.js"' in page
+        assert '"three/addons/": "/static/vendor/three/addons/"' in page
         assert 'type="module" src="/static/scene3d.js' in page
         assert 'type="module" src="/static/room3d.js' in page
         scene = client.get("/static/scene3d.js").text + client.get("/static/room3d.js").text
         for path in [
             "/static/vendor/three/three.module.js",
             "/static/vendor/three/three.core.js",  # imported by three.module.js
-            "/static/vendor/three/OrbitControls.js",
+            "/static/vendor/three/addons/controls/OrbitControls.js",
+            "/static/vendor/three/addons/postprocessing/UnrealBloomPass.js",
+            "/static/vendor/three/addons/postprocessing/Pass.js",  # imported by the passes
+            "/static/vendor/three/addons/shaders/LuminosityHighPassShader.js",
+            "/static/vendor/three/addons/objects/Reflector.js",
             "/static/art/server-room.jpg",
             "/static/room3d.js",
         ]:
