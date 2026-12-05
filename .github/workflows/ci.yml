@@ -1,6 +1,7 @@
 # CI: every pull request and every push to main.
 # lint + secrets · unit tests with coverage · monitoring config validation · Docker builds +
-# Trivy scan · Terraform fmt/validate + Checkov. All jobs must be green to merge.
+# Trivy scan. All jobs must be green to merge. (No Terraform here any more: the CLIENS site's
+# Terraform lives in its own repository.)
 name: ci
 
 on:
@@ -27,11 +28,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pre-commit==4.7.0
-      - uses: hashicorp/setup-terraform@v3 # the terraform_fmt hook needs the binary
-        with:
-          terraform_version: 1.14.8
-          terraform_wrapper: false
-      - name: All pre-commit hooks (ruff, hadolint, terraform fmt, gitleaks on files, ...)
+      - name: All pre-commit hooks (ruff, hadolint, gitleaks on files, ...)
         run: pre-commit run --all-files --show-diff-on-failure
       - name: gitleaks on the full git history
         run: pre-commit run gitleaks-history --hook-stage manual
@@ -91,24 +88,3 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
-
-  terraform:
-    name: terraform fmt / validate + Checkov
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: 1.14.8
-      - run: terraform fmt -check -recursive infra
-      - name: validate (no backend, no credentials needed)
-        run: |
-          # Only the old PMIMS state bucket is left in infra/ (CLIENS has its own Terraform).
-          terraform -chdir=infra/bootstrap init -backend=false -input=false
-          terraform -chdir=infra/bootstrap validate
-      - name: Checkov
-        uses: bridgecrewio/checkov-action@v12
-        with:
-          directory: infra
-          framework: terraform
-          quiet: true

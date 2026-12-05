@@ -38,12 +38,6 @@ repos:
         args: [--fix]
       - id: ruff-format
 
-  # ---- Terraform formatting ----
-  - repo: https://github.com/antonbabenko/pre-commit-terraform
-    rev: v1.96.2
-    hooks:
-      - id: terraform_fmt
-
   # ---- Dockerfile lint ----
   - repo: https://github.com/AleksaC/hadolint-py
     rev: v2.12.0.3
