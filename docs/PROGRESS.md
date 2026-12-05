@@ -625,3 +625,18 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   tab, no console errors. The Pollinations backdrop
   (`static/art/server-room.jpg` + its credits) was no longer used and was removed (owner's decision);
   every picture on the page is now drawn in code.
+
+### Forecast polish: the map by day (owner: "enhance the UI/UX more", 2026-12-06)
+- The 3D map was always a night scene, so in day mode it sat on the light page as a dark box.
+  Now it follows the theme: by day a sunlit island (sand coast, green hills, white buildings,
+  light sea), white clouds that darken into storm grey, and the radar drawn as navy ink instead
+  of glowing light; at night it stays as before. Switching the theme blends the two in 1.6 s
+  through a warm dusk (a sunset or sunrise); with reduced motion, or when the map is not on
+  screen, it switches at once. Forecast cards, leader lines and labels have day styles too.
+- A site that is down now says **Down** / "the failure is happening now" on its card instead
+  of showing a chance of failure next to "Storm: site down".
+- Incident history: a weather symbol before each outcome (sun behind a cloud = failure
+  prevented, rain = failed but warned, lightning = sudden failure). The AI tab's attention
+  bars use the forecast colour; the day/night button no longer mentions the old ECG paper.
+- Checked in the browser: day and night, the sunset in between, warning and down looks (fake
+  state in the page only), every tab, no console errors.
