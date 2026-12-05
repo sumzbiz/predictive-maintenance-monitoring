@@ -565,3 +565,23 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   read from `monitoring/prometheus/targets/live-probe.json` (written by `make targets` from
   CLIENS's Terraform output, so it follows the site; hidden after `make destroy`); the copy's is
   `COPY_SITE_URL` (default `http://localhost/`). Only http(s) addresses become links (tested).
+
+### 3D Control Room (owner request, 2026-12-05)
+- The live view opens as a 3D server room (`static/scene3d.js`, three.js 0.187.0 vendored in
+  `static/vendor/three/`, MIT, sha512 checked against npm). Each site is a rack: its screen is
+  the site's monitor drawn on a canvas (risk, CPU, memory, disk, forecast, API), the LEDs blink
+  faster with more CPU, the edges, beacon and floor light take the status colour (amber pulse for
+  a warning, red flash when down). Labels under the racks: code, status, **Open website**.
+- Drag to turn (limited angles, no going under the floor), scroll to zoom, **Reset view**; a 2 s
+  camera glide on load (none with reduced motion); at most 30 frames a second, only when visible.
+- **3D view** on/off button in the bottom bar (remembered); without WebGL the flat monitors
+  are shown automatically. The tour points at the 3D room when it is on.
+- Owner asked for free AI art: the backdrop is from Pollinations.ai (free, no account; watermark
+  cropped; credits in `static/art/CREDITS.md`). The second image (floor) was refused by its free
+  rate limit, so the floor is drawn in code. Higgsfield (0 credits), Open-Higgsfield-AI (paid
+  Muapi key) and freefield (24 GB GPU; this laptop has 6 GB) were not used.
+- Pre-commit: `static/vendor/` is excluded from the whitespace fixers and the 1 MB file check
+  (`three.core.js` is 1.4 MB and must stay unchanged).
+- New test: the page maps `three` to the vendored copy and every 3D file is served locally.
+- Checked in the browser: load, drag, reset, flat/3D switch, warning and down looks (fake state
+  in the page only), day mode, 700/400/360 px widths, the tour, no console errors.

@@ -48,6 +48,11 @@ times (fault → AI warning → automatic fix → outcome) and a test console th
 on the copy. Tabs for the measured results, incident history and "The AI". Day mode (ECG
 paper, for projectors), large text and a guided tour.
 
+The live view opens as a **3D server room** (three.js, kept in the repository so it works
+offline): each site is a rack whose screen shows the same monitor, whose lights blink with its CPU,
+and whose beacon and floor glow turn amber or flash red. Drag to turn the room; the **3D view** button in
+the bottom bar switches it off to show the flat monitors (computers without 3D get those automatically).
+
 Engineers: Grafana at <http://localhost:3000> (user `admin`, password from `.env`) →
 **CLIENS website**, **PMIMS - Predictions & Remediation**.
 

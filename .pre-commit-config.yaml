@@ -8,8 +8,12 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
+      # static/vendor holds third-party files copied unchanged (three.js, see its README.md):
+      # the fixers must not edit them, and three.core.js (1.4 MB) is bigger than the 1 MB limit.
       - id: trailing-whitespace
+        exclude: ^services/control-room/control_room/static/vendor/
       - id: end-of-file-fixer
+        exclude: ^services/control-room/control_room/static/vendor/
       - id: check-yaml
         args: [--allow-multiple-documents]
         exclude: ^infra/.*\.tpl$
@@ -18,6 +22,7 @@ repos:
       - id: check-merge-conflict
       - id: check-added-large-files
         args: [--maxkb=1024]
+        exclude: ^services/control-room/control_room/static/vendor/
       - id: detect-private-key
       - id: detect-aws-credentials
         args: [--allow-missing-credentials]
