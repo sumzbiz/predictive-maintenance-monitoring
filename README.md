@@ -54,7 +54,7 @@ on an island; a cloud builds over it as its chance of failure rises, a warning b
 an outage brings lightning and a blackout. The AI stands in the middle as a radar whose sweep
 lights each site's radar echo in the risk colour. Forecast cards beside the map carry the
 numbers and an **Open website** button. Behind every tab lies a living weather map (isobars and
-wind) that pans to another region when you switch tab. Drag to turn the map; the **3D view**
+wind) that pans to another region when you switch tab. Day mode shows the map in daylight. Drag to turn the map; the **3D view**
 button in the bottom bar switches to the flat monitors (computers without 3D get those
 automatically).
 

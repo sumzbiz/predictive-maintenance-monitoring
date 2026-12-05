@@ -245,7 +245,8 @@ weather map is a plain canvas). Paid generators (Higgsfield, Open-Higgsfield-AI 
 and local ones (ComfyUI, freefield: freefield needs a 24 GB GPU, this laptop has 6 GB) were
 considered and not needed. Both layers draw at most 30 frames a second and only while visible;
 without WebGL, or with the 3D view button off, the flat monitors are shown, and the tour and
-Open website buttons work in both. Earlier versions were a patient monitor and a 3D server
+Open website buttons work in both. Day mode shows the same map in daylight (switching plays a
+short sunset or sunrise), so it also reads well on a projector. Earlier versions were a patient monitor and a 3D server
 room; the forecast was chosen because it explains *prediction* without words.
 
 ## 3. Limitations (be honest)
