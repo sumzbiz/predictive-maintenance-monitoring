@@ -60,7 +60,7 @@ flowchart LR
 | ml-service | pulls 35 min of history every 30 s, builds features, runs 3 models + the drift guard, exports gauges; a host without fresh data (newest row > 2 min old) gets no predictions and its gauges are withdrawn | `services/ml-service/ml_service/` |
 | Alertmanager | grouping, inhibition, Slack/Telegram, remediation webhook | `scripts/render_alertmanager.py`, `monitoring/alertmanager/templates/` |
 | remediation-service | decides and (if the host is approved) executes one of 4 allowlisted actions | `services/remediation-service/` |
-| Control Room | one plain-English page, styled as a patient monitor: one screen per host (failure risk + CPU, memory, disk waveforms, alarm bar), shown on 3D server racks (three.js, vendored, offline) or as flat monitors, all panels as glass over a 3D server room, the mission log, the latest incident, failure tests on the copy, measured results | `services/control-room/` |
+| Control Room | one plain-English page, styled as a patient monitor: one screen per host (failure risk + CPU, memory, disk waveforms, alarm bar), shown as a 3D failure-forecast map (three.js, vendored, offline: cities under clouds that build with the risk, the AI as a radar) or as flat monitors, all panels as glass over a weather map, the mission log, the latest incident, failure tests on the copy, measured results | `services/control-room/` |
 | Loki + Promtail | logs (the copy's containers, the PMIMS services, the remediation audit) next to the metrics | `monitoring/loki/`, `monitoring/promtail/` |
 | MLflow | training runs, metrics, model registry with a `production` alias | `services/ml-service/train.py`, `scripts/cliens_train.py` |
 | chaos toolkit | the failure tests (labelled, so they become training data) | `chaos/` |

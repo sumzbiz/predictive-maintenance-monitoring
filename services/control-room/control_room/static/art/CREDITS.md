@@ -1,6 +1,6 @@
 # Artwork credits
 
-## server-room.jpg (the 3D view's backdrop)
+## server-room.jpg (the earlier 3D server room's backdrop; not used since the forecast design)
 - Made with **Pollinations.ai** (free, no account), on 2026-12-05.
 - Prompt: "dark futuristic data center interior, long rows of server racks fading into the
   distance, soft teal and green indicator lights, volumetric haze, cinematic lighting, shallow

@@ -5,7 +5,7 @@
 
 const STATE_EVERY_MS = 3000;
 const HISTORY_EVERY_MS = 15000;
-const STATUS_WORDS = { healthy: "Normal", at_risk: "Warning", failing: "Down", unknown: "No data" };
+const STATUS_WORDS = { healthy: "Clear", at_risk: "Storm warning", failing: "Down", unknown: "No data" };
 // Each test is drawn as the waveform it causes (44 x 26 box): a leak climbs in steps, an
 // overload pins the line at the top, a crash drops to the floor, an outage just stops.
 const SCENARIO_WAVES = {
@@ -701,9 +701,9 @@ function setupTips() {
 // ---------- guided tour ----------
 const TOUR = [
   { tab: "live", target: "#srv-cliens", title: "The live website",
-    text: "The real CLIENS website on AWS (LIVE). Its screen shows the big number, the AI's chance that the site fails in the next 30 minutes, and under it CPU, memory and disk over the last half hour. In the 3D view the rack's lights, beacon and floor glow turn amber for a warning and flash red when the site is down; in the flat view the bar on top of the monitor does the same. Open website opens the real site in a new tab. It is only watched, never tested." },
-  { tab: "live", target: "#srv-cliens-local", title: "The test copy",
-    text: "COPY is a production copy of the same site on this PC, sized like the real server. Every failure test runs here, so the live site is never put at risk. The 3D view button at the bottom right switches between the server room and the flat monitors." },
+    text: "PMIMS works like a weather service for websites: a failure is a storm. On the map, LIVE is the real CLIENS website on AWS. The big number on its card is the AI's chance that it fails in the next 30 minutes; the line under it is that chance over the last half hour. As the chance rises, a cloud builds over the city; a warning brings rain; when the site is down there is lightning and the city goes dark. Open website opens the real site. It is only watched, never tested." },
+  { tab: "live", target: "#srv-cliens-local", title: "The test copy and the AI",
+    text: "COPY is a production copy of the same site on this PC; every failure test runs here, so the live site is never at risk. In the middle stands the AI as a radar: its sweep lights up each site's radar echo in the risk colour (green, yellow, orange, red). The 3D view button at the bottom right switches to flat monitors." },
   { tab: "live", target: "#pipeline", title: "The pipeline",
     text: "How the system works in five steps, from measuring to fixing. The lit step shows where the system is right now." },
   { tab: "live", target: "#log", title: "The mission log",

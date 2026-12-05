@@ -229,23 +229,24 @@ reads it at a glance without knowing Prometheus. It runs offline (Windows' own B
 no web fonts), has a day mode in the style of printed ECG paper for projectors, follows the
 reduced-motion setting, and every value is still in text for screen readers.
 
-**Q: Why a 3D server room, and does it cost anything?**
-The whole page is set in one room (`room3d.js`): a corridor of racks behind glass panels; each
-tab is another spot in the room, so moving between tabs feels like walking around the server
-room. Buttons are keys that press in, steps and timeline marks are lit orbs, bars are extruded.
-Between the two racks floats **the AI core**: it takes the colour of the worst site and pulses
-faster as the highest failure risk rises, and cables carry packets of light from each rack to
-it (none from a site that is down), so the picture tells the story: sites -> data -> AI. Bloom
-(glow) and a mirror floor are three.js add-ons from the same package. It makes the demo easier to follow: the room shows *where* the problem is (which rack glows) and
-the screen on the rack shows *what* (the same monitor). It is not a second source of data: the
-3D view gets exactly the same snapshot as the flat monitors, every 5 seconds. It is built with
-three.js (MIT), copied into `static/vendor/three/` and checked against npm's checksum, so it
-needs no internet. The racks, lights, floor and screens are drawn in code; only the blurred
-backdrop is an AI-generated image (Pollinations.ai, free; credited in `static/art/CREDITS.md`).
-Paid generators (Higgsfield, Open-Higgsfield-AI through Muapi) and local ones (ComfyUI,
-freefield: freefield needs a 24 GB GPU, this laptop has 6 GB) were considered and not needed. Both 3D
-layers draw at most 30 frames a second and only while visible; without WebGL, or with the 3D view button
-switched off, the flat monitors are shown, and the tour, labels and Open website buttons work in both.
+**Q: Why does the Control Room look like a weather forecast, and does it cost anything?**
+Because that is what PMIMS does: it forecasts failures the way a weather service forecasts
+storms, *before* they arrive. So the live view is a 3D map: each site is a city; its cloud grows
+and darkens with the AI's chance of failure; a warning (risk above 50 % for 2 minutes) brings
+rain; a site that is down gets lightning and its windows go dark. The AI is the radar in the
+middle: its sweep lights each site's radar echo in a weather radar's colours (green, yellow,
+orange, red). Anyone in the room reads "storm coming over COPY" at a glance; the exact numbers
+are on the forecast cards. Behind every tab lies a weather map (isobars around highs and lows,
+wind streaming along them) that pans when the tab changes. It is not a second source of data:
+the map gets exactly the same snapshot as the flat monitors, every 5 seconds. Built with three.js
+(MIT), copied into `static/vendor/three/` and checked against npm's checksum, so it needs no
+internet; the island, cities, clouds, rain, lightning and radar are all drawn in code (the
+weather map is a plain canvas). Paid generators (Higgsfield, Open-Higgsfield-AI through Muapi)
+and local ones (ComfyUI, freefield: freefield needs a 24 GB GPU, this laptop has 6 GB) were
+considered and not needed. Both layers draw at most 30 frames a second and only while visible;
+without WebGL, or with the 3D view button off, the flat monitors are shown, and the tour and
+Open website buttons work in both. Earlier versions were a patient monitor and a 3D server
+room; the forecast was chosen because it explains *prediction* without words.
 
 ## 3. Limitations (be honest)
 
