@@ -230,6 +230,9 @@ no web fonts), has a day mode in the style of printed ECG paper for projectors, 
 reduced-motion setting, and every value is still in text for screen readers.
 
 **Q: Why a 3D server room, and does it cost anything?**
+The whole page is set in one room (`room3d.js`): a corridor of racks behind glass panels; each
+tab is another spot in the room, so moving between tabs feels like walking around the server
+room. Buttons are keys that press in, steps and timeline marks are lit orbs, bars are extruded.
 It makes the demo easier to follow: the room shows *where* the problem is (which rack glows) and
 the screen on the rack shows *what* (the same monitor). It is not a second source of data: the
 3D view gets exactly the same snapshot as the flat monitors, every 5 seconds. It is built with
@@ -237,8 +240,8 @@ three.js (MIT), copied into `static/vendor/three/` and checked against npm's che
 needs no internet. The racks, lights, floor and screens are drawn in code; only the blurred
 backdrop is an AI-generated image (Pollinations.ai, free; credited in `static/art/CREDITS.md`).
 Paid generators (Higgsfield, Open-Higgsfield-AI through Muapi) and local ones (ComfyUI,
-freefield: freefield needs a 24 GB GPU, this laptop has 6 GB) were considered and not needed. It
-draws at most 30 frames a second and only while visible; without WebGL, or with the 3D view button
+freefield: freefield needs a 24 GB GPU, this laptop has 6 GB) were considered and not needed. Both 3D
+layers draw at most 30 frames a second and only while visible; without WebGL, or with the 3D view button
 switched off, the flat monitors are shown, and the tour, labels and Open website buttons work in both.
 
 ## 3. Limitations (be honest)

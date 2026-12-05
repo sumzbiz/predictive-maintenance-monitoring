@@ -370,12 +370,14 @@ def test_3d_view_files_are_served_from_the_project(monkeypatch):
         page = client.get("/").text
         assert '"three": "/static/vendor/three/three.module.js"' in page
         assert 'type="module" src="/static/scene3d.js' in page
-        scene = client.get("/static/scene3d.js").text
+        assert 'type="module" src="/static/room3d.js' in page
+        scene = client.get("/static/scene3d.js").text + client.get("/static/room3d.js").text
         for path in [
             "/static/vendor/three/three.module.js",
             "/static/vendor/three/three.core.js",  # imported by three.module.js
             "/static/vendor/three/OrbitControls.js",
             "/static/art/server-room.jpg",
+            "/static/room3d.js",
         ]:
             assert client.get(path).status_code == 200, path
         # no file is fetched from another website

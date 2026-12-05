@@ -585,3 +585,15 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
 - New test: the page maps `three` to the vendored copy and every 3D file is served locally.
 - Checked in the browser: load, drag, reset, flat/3D switch, warning and down looks (fake state
   in the page only), day mode, 700/400/360 px widths, the tour, no console errors.
+- Then (owner: "enhance the whole website, not only those"): the whole page is now set in a 3D
+  server room (`static/room3d.js`): a corridor of racks with blinking LEDs, ceiling light
+  strips, a grid floor and drifting dust behind every tab. Each tab is a different camera spot
+  (Live down the corridor, Results left wall, History further in, The AI right wall) and the
+  camera glides between them; it leans a little with the mouse while the panels lean the other
+  way. All panels, the top and bottom bars and the tour card are glass over the room; tabs,
+  buttons and failure tests are keys that press in; the steps and timeline marks are lit orbs
+  with data packets running along the finished steps; result bars and the AI's signal bars
+  are extruded; big numbers are raised; incident history rows are slabs. Day mode gets a light
+  room. Reduced motion: still room, no lean, no swing. Without WebGL: solid panels as before.
+- Checked in the browser: every tab in night and day mode, text stays sharp on the leaning
+  panels, no console errors.
