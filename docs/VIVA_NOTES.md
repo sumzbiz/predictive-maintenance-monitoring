@@ -233,7 +233,10 @@ reduced-motion setting, and every value is still in text for screen readers.
 The whole page is set in one room (`room3d.js`): a corridor of racks behind glass panels; each
 tab is another spot in the room, so moving between tabs feels like walking around the server
 room. Buttons are keys that press in, steps and timeline marks are lit orbs, bars are extruded.
-It makes the demo easier to follow: the room shows *where* the problem is (which rack glows) and
+Between the two racks floats **the AI core**: it takes the colour of the worst site and pulses
+faster as the highest failure risk rises, and cables carry packets of light from each rack to
+it (none from a site that is down), so the picture tells the story: sites -> data -> AI. Bloom
+(glow) and a mirror floor are three.js add-ons from the same package. It makes the demo easier to follow: the room shows *where* the problem is (which rack glows) and
 the screen on the rack shows *what* (the same monitor). It is not a second source of data: the
 3D view gets exactly the same snapshot as the flat monitors, every 5 seconds. It is built with
 three.js (MIT), copied into `static/vendor/three/` and checked against npm's checksum, so it

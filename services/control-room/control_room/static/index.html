@@ -19,7 +19,7 @@
       root.dataset.view = view === "flat" ? "flat" : "3d";
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=22">
+  <link rel="stylesheet" href="/static/style.css?v=23">
 </head>
 <body class="one-screen">
   <a class="skip" href="#panel-live">Skip to the live view</a>
@@ -282,10 +282,10 @@
     </article>
   </template>
 
-  <script src="/static/app.js?v=22" defer></script>
+  <script src="/static/app.js?v=23" defer></script>
   <!-- three.js (MIT) is kept in static/vendor/three, so the 3D view works without internet -->
-  <script type="importmap">{ "imports": { "three": "/static/vendor/three/three.module.js" } }</script>
-  <script type="module" src="/static/room3d.js?v=22"></script>
-  <script type="module" src="/static/scene3d.js?v=22"></script>
+  <script type="importmap">{ "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/" } }</script>
+  <script type="module" src="/static/room3d.js?v=23"></script>
+  <script type="module" src="/static/scene3d.js?v=23"></script>
 </body>
 </html>

@@ -597,3 +597,11 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   room. Reduced motion: still room, no lean, no swing. Without WebGL: solid panels as before.
 - Checked in the browser: every tab in night and day mode, text stays sharp on the leaning
   panels, no console errors.
+- Then (owner: "more attractive"): the 3D view got bloom (every light glows; the screens are
+  kept under the glow threshold so their text stays sharp), a mirror floor, the **AI core**
+  between the racks (worst site's colour, pulse quickens with the highest risk) and **data
+  cables** with light packets from each rack to it (none from a site that is down). Page:
+  the overall status is a glowing capsule, light catches the top edge of every panel, the
+  newest mission-log line stands out. Add-ons vendored from the same three.js package
+  (`vendor/three/addons/`, import map `three/addons/`). Checked: normal and warning looks
+  (fake state in the page only), drag, reset, the 3D view button, no console errors.

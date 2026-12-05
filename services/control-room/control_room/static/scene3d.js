@@ -8,10 +8,19 @@
 //   * the blade LEDs blink faster when the CPU is busier;
 //   * the side strips, the beacon on top and the light on the floor take the status colour:
 //     green normal, amber warning (pulsing), red down (flashing).
+//   * between the racks floats the AI core: it takes the colour of the worst site and pulses
+//     faster as the highest failure risk rises; data cables run from each rack to it, with
+//     packets of light flowing in the site's colour (none from a site that is down);
+//   * bloom makes every light glow, and the racks stand on a mirror floor.
 // Below each rack an HTML label carries its name, status and a real "Open website" link.
 // Without WebGL the page simply keeps the 2D monitors (data-scene is never set to "ready").
 import * as THREE from "three";
-import { OrbitControls } from "/static/vendor/three/OrbitControls.js";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { Reflector } from "three/addons/objects/Reflector.js";
 
 const root = document.documentElement;
 const container = document.getElementById("scene");
@@ -56,6 +65,13 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0x05080a, 9, 24);
 const camera = new THREE.PerspectiveCamera(34, 2, 0.1, 100);
 camera.position.copy(reduceMotion ? HOME.pos : START);
+
+// bloom: everything bright (LEDs, strips, beacons, the AI core, packets) glows like real light
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.5, 0.35, 0.9));
+composer.addPass(new OutputPass()); // tone mapping + colours, as the plain renderer did
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.copy(HOME.target);
@@ -140,7 +156,17 @@ function floorTexture() {
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return tex;
 }
-const floorMat = new THREE.MeshStandardMaterial({ map: floorTexture(), roughness: 0.4, metalness: 0.75 });
+// The mirror: a reflecting plane just under the floor; the metal tiles on top are partly
+// see-through, so the racks and their lights show in the floor like on polished tiles.
+const mirror = new Reflector(new THREE.PlaneGeometry(40, 40), {
+  textureWidth: 1024, textureHeight: 1024, color: 0x5a6670, clipBias: 0.003,
+});
+mirror.rotation.x = -Math.PI / 2;
+mirror.position.y = -0.002;
+scene.add(mirror);
+const floorMat = new THREE.MeshStandardMaterial({
+  map: floorTexture(), roughness: 0.4, metalness: 0.6, transparent: true, opacity: 0.8,
+});
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), floorMat);
 floor.rotation.x = -Math.PI / 2;
 scene.add(floor);
@@ -210,7 +236,7 @@ function makeRack(host, x) {
   group.add(bezel);
   const screen = new THREE.Mesh(
     new THREE.PlaneGeometry(SCREEN.w, SCREEN.h),
-    new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }),
+    new THREE.MeshBasicMaterial({ map: texture, toneMapped: false, color: 0xd4d4d4 }), // under the glow threshold: text stays sharp
   );
   screen.position.set(0, SCREEN.y, front + 0.008);
   group.add(screen);
@@ -327,6 +353,8 @@ function placeLabels() {
     const cx = Math.max(half + 6, Math.min(w - half - 6, x)); // never off the edge
     rack.label.el.style.transform = `translate(${Math.round(cx - half)}px, ${Math.round(Math.min(y + 6, h - 44))}px)`;
   }
+  v.copy(CORE_POS).setY(CORE_POS.y + 0.6).project(camera);
+  coreLabel.style.transform = `translate(${Math.round((v.x * 0.5 + 0.5) * w - coreLabel.offsetWidth / 2)}px, ${Math.round((-v.y * 0.5 + 0.5) * h)}px)`;
 }
 
 // ------------------------------------------------------------------ the screen (2D canvas)
@@ -459,14 +487,77 @@ function drawScreen(rack, h) {
   rack.texture.needsUpdate = true;
 }
 
+// ------------------------------------------------------------------ the AI core + data cables
+const CORE_POS = new THREE.Vector3(0, 1.55, -1.7);
+const core = new THREE.Group();
+core.position.copy(CORE_POS);
+scene.add(core);
+const coreColor = new THREE.Color(C.risk);
+const shell = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.3, 1)),
+  new THREE.LineBasicMaterial({ color: C.risk, transparent: true, opacity: 0.75, toneMapped: false }),
+);
+core.add(shell);
+const heart = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.12, 2),
+  new THREE.MeshBasicMaterial({ color: C.risk, toneMapped: false }),
+);
+core.add(heart);
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(0.4, 0.006, 8, 96),
+  new THREE.MeshBasicMaterial({ color: C.risk, transparent: true, opacity: 0.6, toneMapped: false }),
+);
+ring.rotation.x = Math.PI / 2.3;
+core.add(ring);
+const coreLight = new THREE.PointLight(C.risk, 3, 2.2, 2);
+core.add(coreLight);
+const pillar = new THREE.Mesh( // the plinth the core floats above
+  new THREE.CylinderGeometry(0.28, 0.36, 0.12, 32),
+  new THREE.MeshStandardMaterial({ color: 0x11171b, roughness: 0.3, metalness: 0.8 }),
+);
+pillar.position.set(CORE_POS.x, 0.06, CORE_POS.z);
+scene.add(pillar);
+
+const coreLabel = document.createElement("div");
+coreLabel.className = "core-label";
+coreLabel.textContent = "The AI";
+coreLabel.title = "The AI: it reads both sites every 15 seconds and predicts failures";
+document.getElementById("scene-labels").append(coreLabel);
+
+const PACKETS = 5;
+const cableMat = new THREE.MeshStandardMaterial({ color: 0x0d1215, roughness: 0.5, metalness: 0.6 });
+const packetGeo = new THREE.SphereGeometry(0.035, 12, 12);
+function makeCable(rackX) {
+  // from the back of the rack, along the floor, then up into the plinth under the core
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(rackX * 0.82, 0.03, -RACK.d / 2),
+    new THREE.Vector3(rackX * 0.55, 0.03, -1.0),
+    new THREE.Vector3(rackX * 0.18, 0.03, CORE_POS.z + 0.1),
+    new THREE.Vector3(CORE_POS.x, 0.12, CORE_POS.z),
+  ]);
+  scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.03, 8), cableMat));
+  const mat = new THREE.MeshBasicMaterial({ color: C.risk, toneMapped: false });
+  const packets = Array.from({ length: PACKETS }, () => {
+    const m = new THREE.Mesh(packetGeo, mat);
+    scene.add(m);
+    return m;
+  });
+  return { curve, mat, packets };
+}
+
 // ------------------------------------------------------------------ live data in
 function applyState() {
   if (!state || !state.hosts) return;
   const hosts = state.hosts;
   const gap = 2.4;
   hosts.forEach((h, i) => {
-    if (!racks.has(h.id)) racks.set(h.id, makeRack(h.id, (i - (hosts.length - 1) / 2) * gap));
+    if (!racks.has(h.id)) {
+      const x = (i - (hosts.length - 1) / 2) * gap;
+      racks.set(h.id, { ...makeRack(h.id, x), cable: makeCable(x) });
+    }
     const rack = racks.get(h.id);
+    rack.cable.mat.color.set(STATUS_COLOR[h.status] || C.dim);
+    for (const pk of rack.cable.packets) pk.visible = h.status !== "failing"; // a down site sends nothing
     rack.status = h.status;
     rack.cpu = h.cpu || 0;
     const color = new THREE.Color(STATUS_COLOR[h.status] || C.dim);
@@ -477,6 +568,15 @@ function applyState() {
     drawScreen(rack, h);
     updateLabel(rack, h);
   });
+  // the core: the colour of the worst site; its pulse quickens with the highest risk
+  const rank = { failing: 3, at_risk: 2, healthy: 1, unknown: 0 };
+  const worst = hosts.reduce((a, h) => ((rank[h.status] || 0) > (rank[a] || 0) ? h.status : a), "unknown");
+  coreColor.set(STATUS_COLOR[worst] || C.dim);
+  shell.material.color.copy(coreColor);
+  heart.material.color.copy(coreColor);
+  ring.material.color.copy(coreColor);
+  coreLight.color.copy(coreColor);
+  core.userData.risk = Math.max(0, ...hosts.map((h) => (h.trained === false ? 0 : h.risk || 0)));
   container.setAttribute("aria-label", "3D view of the sites: " + hosts.map((h) =>
     `${h.name} ${STATUS_WORDS[h.status] || h.status}, failure risk ${h.risk == null ? "unknown" : `${Math.round(h.risk * 100)} percent`}`).join("; "));
 }
@@ -533,8 +633,26 @@ function frame(now) {
     rack.halo.intensity = 4 * p;
     rack.edges.material.opacity = 0.2 + 0.3 * p;
   }
+  if (!reduceMotion) {
+    const risk = core.userData.risk || 0;
+    shell.rotation.y = t * 0.35;
+    shell.rotation.x = t * 0.12;
+    ring.rotation.z = -t * 0.5;
+    core.position.y = CORE_POS.y + Math.sin(t * 1.3) * 0.05;
+    const beat = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * (0.4 + risk * 1.6)); // faster with more risk
+    heart.scale.setScalar(0.85 + beat * 0.3);
+    coreLight.intensity = 2 + beat * 2.5;
+  }
+  for (const rack of racks.values()) { // data packets flowing from each site to the AI
+    const { curve, packets } = rack.cable;
+    packets.forEach((pk, i) => {
+      const u = reduceMotion ? i / PACKETS : (t * 0.22 + i / PACKETS) % 1;
+      curve.getPointAt(u, pk.position);
+      pk.position.y += 0.03;
+    });
+  }
   controls.update();
-  renderer.render(scene, camera);
+  composer.render();
   placeLabels();
 }
 
@@ -543,6 +661,7 @@ function resize() {
   const h = container.clientHeight;
   if (!w || !h) return;
   renderer.setSize(w, h, false);
+  composer.setSize(w, h);
   camera.aspect = w / h;
   // keep both racks in view on narrow screens: move the camera back (both racks need ~4.6 m
   // of width; at 5.2 m away the 34-degree view is that wide once the scene is 1.5x wider than tall)
