@@ -415,3 +415,8 @@ def test_production_cutoff_uses_trained_until_or_the_version_time():
     assert cliens_train.production_cutoff(SimpleNamespace(trained_until=123.0, version="x")) == 123
     old = SimpleNamespace(version="20261202-020451")  # model v4, before trained_until existed
     assert cliens_train.production_cutoff(old) == 1796177091  # 2026-12-02 02:04:51 UTC
+
+
+def test_every_sudden_scenario_is_kept_out_of_training():
+    cliens_train = _load_script("cliens_train")
+    assert {("cliens-local", "service_crash"), ("cliens-local", "web_down")} == cliens_train.SUDDEN

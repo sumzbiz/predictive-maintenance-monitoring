@@ -312,7 +312,12 @@ room; the forecast was chosen because it explains *prediction* without words.
 * The slow-database test is a CPU-starved database; real slow databases also come from locks,
   missing indexes and I/O, which it does not reproduce. No automatic fix for it.
 * The fair promotion test needs new failure tests to decide: with fewer than 3 since
-  production's training, production simply stays.
+  production's training, production simply stays. And it compares recipes, not data: the
+  challenger trains only on data older than production's cutoff, so it can never learn a
+  failure type that appears only in the newer data. On 6 Dec that kept model v4 (F1 0.900 on
+  the unseen tests) over a challenger (0.819) although the full-data candidate had seen the
+  new slow-database tests (RESULTS §7.3). A fix: score per failure type, or let new types count
+  separately.
 * Drift v2's thresholds come from a few days of one site's data (6 six-hour windows).
 
 ## 4. Future work

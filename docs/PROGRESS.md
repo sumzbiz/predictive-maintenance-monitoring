@@ -640,3 +640,42 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   bars use the forecast colour; the day/night button no longer mentions the old ECG paper.
 - Checked in the browser: day and night, the sunset in between, warning and down looks (fake
   state in the page only), every tab, no console errors.
+
+---
+
+## 2026-12-05/06 – Reliability and models (items 1-7 of "what else can we do")
+
+### Done
+- **Dead man's switch:** `Watchdog` (always firing) → Alertmanager → outside heartbeat check
+  (`HEARTBEAT_URL`, secret file); never reaches remediation or the Control Room.
+- **CPU overload auto-fix:** `restart_container` only for runaway work: normal traffic (not a
+  surge: > 2× the 6-h median and +1 req/s) *and* the API container using ≥ 50 % of the CPU.
+  E2E on the copy: warned 3.9 min, restarted 35 s later, failure prevented.
+- **Approval for live fixes:** real fixes on `APPROVAL_HOSTS` (the live site) wait 15 min for a
+  person in Mission Control; Slack is told; expired / rejected / cancelled are audited; the
+  Control Room checks the request's Origin.
+- **Drift guard v2:** PSI + KS per signal over 6 h (measured: 35-min windows give PSI ≈ 0.9 on
+  healthy data), threshold 0.5; `ModelDriftPersistent` (6 h) → `make retrain-when-due` (task
+  every 3 h: weekly, or on persistent drift at most daily).
+- **Fair promotion test:** production and a challenger scored on data newer than production's
+  training (`trained_until`). First decisions: kept v4 twice (RESULTS §7.3).
+- **Slow database test** (`slow_database`, `chaos/slow_db.sh`), `ApiSlow` alert, notify only.
+- **More data:** 10 tests in 5.1 h, 10/10 reached failure; retrained; RESULTS §7.3.
+
+### Root causes found (fixed, not worked around)
+- `docker update --cpus 0` does not remove a CPU cap (0 = "unchanged"): the database stayed at
+  1 CPU after the first slow-database test. Uncap = the Docker host's CPU count.
+- The CPU auto-fix restarted the API during a slow-database test (the model called it
+  cpu_spike): restart now needs the API to burn the CPU itself.
+- The live site went unwatched after its 12-hour credentials expired: `make creds` wrote new
+  ones, but the tunnel and remediation read them only at container creation. `make creds` now
+  recreates both.
+- Training failed on the new data (`'web_down' is not in list`): the sudden-scenario list was
+  hand-kept and missed web_down; it is now taken from the scenarios' `sudden` flag.
+- Data generation with the copy's fixes on would produce only "prevented" (ambiguous,
+  excluded) episodes: `make copy-fixes-pause` / `copy-fixes-resume` around `make data-gen`.
+
+### Next / blockers
+- Owner: create the heartbeat check and set `HEARTBEAT_URL`; re-register the task
+  (`make retrain-task`); decide whether to promote candidate v6 by hand.
+- Real Slack approve buttons need a Slack app (bot token, Socket Mode).

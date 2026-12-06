@@ -399,3 +399,49 @@ current data. Fixed on 2026-12-05: a host whose newest data is older than 2 minu
 predictions, and its old values are withdrawn so no alert can fire on them. Replayed with the
 fix: no predictions for the site from 10:10 to 10:57, so neither warning would have been raised;
 they returned at 10:57, when the data did.
+
+### 7.3 New failure type, more data and the fair promotion test (2026-12-05/06)
+
+Every number below comes from a run on these dates; reports in `data/e2e/`,
+`data/eval/20261206-100111-cliens/` and `data/logs/` (times UTC).
+
+**End-to-end tests of the new automatic fixes** (copy, model v4):
+
+| Test | Warned | Automatic decision | Outcome |
+| --- | --- | --- | --- |
+| CPU overload, ramp 10 min (5 Dec 19:46) | `FailurePredicted` **3.9 min** after the start (max risk 85 %) | `restart_container` 35 s later: "runaway work: CPU overloaded while traffic is normal (0.11 req/s now, usually 0.09)" | **failure prevented**; all 3 checks PASS |
+| Slow database, 1st calibration (6 Dec 04:06; database at 1 CPU, 8 heavy queries) | 4.8 min after the start (max 82 %) | notify only: no traffic data at that moment | failure NOT reached: API p95 peaked at **0.24 s** (from ~0.009 s) - too weak, recalibrated |
+| Slow database, 2nd (04:23; half a CPU, up to 16 queries) | 5.0 min after the start (max 77 %), **1.4 min before the failure** | `restart_container` (the model called it cpu_spike, traffic was normal) - **useless**: the database was busy, not the API | failure after 6.4 min (p95 up to **2.4 s**), 1.2 min; recovered when the test ended. Led to the new rule: the API must use ≥ 50 % of the containers' CPU before a CPU restart |
+
+**Data generation** (`make data-gen HOURS=6`, 6 Dec 04:50-09:57, the copy's fixes paused so
+every test runs to its failure): **10 tests, 10/10 reached the failure** - 2 slow databases (9.9
+and 13.1 min), 2 CPU overloads (14.0 and 11.7 min), 2 memory leaks (16.0 and 16.3 min), 2 API
+crashes and 2 website outages (sudden: kept out of training). Export: 110 h of both hosts.
+
+**The fair promotion test, first real decisions.** Both models scored on the data newer than
+production's training (2 Dec 02:04), which neither has seen:
+
+| Retrain | Unseen data | Production v4 | Challenger | Decision |
+| --- | --- | --- | --- | --- |
+| scheduled, 6 Dec 05:30 (during data generation) | 1 failure test, 19.3 h normal | F1 0.667 | F1 0.794 | **kept production**: too little unseen data (needs 3 tests) - model v5 stays a candidate |
+| after data generation, 6 Dec 10:00 | **6 failure tests, 24.0 h normal** | F1 **0.900**, 6/6 warned before the failure, median lead **10.2 min**, 0.04 false alarms/h, 0.19 alert-min/h on healthy hosts | F1 0.819, 5/6, median lead 10.9 min, 0 false alarms, 0.04 alert-min/h | **kept production** (F1 0.819 ≤ 0.900) - model v6 stays a candidate |
+
+So production model v4, on 6 failure tests it never saw - including **2 slow databases, a
+failure type it was never trained on** (it calls them cpu_spike; type accuracy 0.695) - warned
+before every one, 10.2 min ahead (median).
+
+**Candidate v6** (all data, timeline cross-validation) on the copy: 12 build-up tests,
+**11/12 predicted**, median lead **10.7 min**; F1 0.840 on the copy, 0.877 overall; live site
+0 false alarms in 21.2 h.
+
+| | Memory leak | CPU overload | Slow database |
+| --- | --- | --- | --- |
+| tests (copy, all dates) | 5 | 5 | 2 |
+| predicted before the failure | 5/5 | 4/5 | 2/2 |
+| median lead | 10.9 min | 11.0 min | 7.6 min (6.4 / 8.8) |
+
+**What the decision shows about the test itself.** The challenger is trained only on data older
+than production's cutoff, so it cannot learn a failure type that exists only in the newer data
+(slow database): the test compares *recipes* fairly, but it gives no credit for new data. That
+is why v6, which has seen both slow-database tests, was not even eligible to win on them.
+Production stays v4 until a challenger beats it; promoting v6 anyway would be an owner decision.

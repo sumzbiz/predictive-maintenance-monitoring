@@ -175,7 +175,7 @@ SCENARIO ?= memory_leak
 RAMP     ?= 10
 HOURS    ?= 3
 FIRST    ?=
-.PHONY: chaos data-gen data-gen-stop export-data e2e
+.PHONY: chaos data-gen data-gen-stop copy-fixes-pause copy-fixes-resume export-data e2e
 chaos: ## One labelled failure test on the copy (SCENARIO=memory_leak|cpu_spike|slow_database|service_crash|web_down RAMP=10)
 	$(IN_REPO) $(PY) chaos/run.py --scenario $(SCENARIO) --ramp-minutes $(RAMP)
 
@@ -189,6 +189,15 @@ data-gen: ## HOURS (default 3) of labelled tests on the copy, in the BACKGROUND 
 
 data-gen-stop: ## Stop a running data generation cleanly
 	docker stop -t 120 pmims-datagen
+
+# Training data needs tests that reach their failure. An automatic fix on the copy stops a test
+# early, and such episodes are excluded from training ("ambiguous"). So pause the copy's fixes
+# (dry-run: still decided and logged) while generating data; the live site is not affected.
+copy-fixes-pause: ## Copy's automatic fixes -> dry-run (for make data-gen); the live site unchanged
+	$(IN_REPO) CLIENS_FORCE_DRY_RUN_HOSTS=cliens-local $(COMPOSE) up -d --no-deps --force-recreate remediation-service
+
+copy-fixes-resume: ## Undo copy-fixes-pause: back to the settings in .env
+	$(IN_REPO) $(COMPOSE) up -d --no-deps --force-recreate remediation-service
 
 export-data: ## Export the CLIENS hosts' metrics of all labelled tests to data/cliens/raw/
 	$(IN_REPO) $(PY) chaos/export_dataset.py

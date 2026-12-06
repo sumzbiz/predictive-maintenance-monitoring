@@ -33,6 +33,8 @@ site on AWS. Every number comes from an actual run ([docs/RESULTS.md](docs/RESUL
 | Accuracy (F1, unseen data, cross-validated) | **0.912** | – |
 | False alarms on the live site | **1 in 4.7 hours** | – |
 | Memory leak, end to end | warned after 3.9 min, API restarted 29 s later: **failure prevented** | – |
+| CPU overload (runaway job), end to end | warned after 3.9 min, API restarted 35 s later: **failure prevented** | – |
+| Fair test on 6 failure tests the model never saw (incl. 2 slow databases, a new type) | **6 / 6** warned, median **10.2 min** ahead, F1 0.900 | – |
 | Sudden API crash, end to end | detected in 2.0 min, restarted automatically, 2 min 50 s down | the API-down alarm, 2.0 min after the crash |
 
 Failures are only ever caused on purpose on a **production copy** of the site, never on the
@@ -116,7 +118,7 @@ follow a live demo.
 | Machine learning | Python 3.12, scikit-learn (RandomForest, IsolationForest), statsmodels (Holt), MLflow |
 | Alerting and remediation | Alertmanager, Slack / Telegram, FastAPI, AWS SSM Run Command, Docker API |
 | Front end | Plain HTML, CSS and JavaScript, three.js (vendored), no build step |
-| Quality | pytest (146 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
+| Quality | pytest (147 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
 
 ## Quick start
 
