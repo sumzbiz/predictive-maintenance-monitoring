@@ -25,6 +25,24 @@ def webhook(*alerts):
 def fresh_guard(monkeypatch):
     monkeypatch.setattr(main, "GUARD", policy.Guard(cooldown_s=600, max_per_hour=6))
     main.RECENT.clear()
+    main.PENDING.clear()
+    # No Prometheus in the tests: a CPU alert sees normal traffic unless a test says otherwise.
+    monkeypatch.setattr(main, "TRAFFIC_LOOKUP", lambda host: policy.Traffic(0.2, 0.2))
+    monkeypatch.setattr(main, "SLACK_WEBHOOK_URL", "")
+
+
+class FakeExecutor:
+    name = "fake"
+
+    def __init__(self):
+        self.calls = []
+
+    def describe(self, action, host):
+        return f"{action}@{host}"
+
+    def run(self, action, host):
+        self.calls.append((action, host))
+        return executors.Result(True, "done")
 
 
 # ---- policy -----------------------------------------------------------------
@@ -33,8 +51,8 @@ def fresh_guard(monkeypatch):
     [
         ({"failure_type": "disk_fill"}, "clean_old_logs"),
         ({"failure_type": "memory_leak"}, "restart_container"),
-        # One API worker by design: there is nothing safe to do automatically for CPU.
-        ({"failure_type": "cpu_spike"}, "notify_only"),
+        # CPU: a restart, but only for runaway work (decide() checks the traffic first).
+        ({"failure_type": "cpu_spike"}, "restart_container"),
         ({"failure_type": "service_crash"}, "restart_container"),
         ({"failure_type": "web_down"}, "restart_web"),
         ({"failure_type": "something_new"}, "notify_only"),
@@ -161,6 +179,7 @@ def test_live_mode_runs_the_executor(monkeypatch):
     monkeypatch.setattr(main, "DRY_RUN", False)
     monkeypatch.setattr(main, "EXECUTOR", FakeExecutor())
     monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", set())
+    monkeypatch.setattr(main, "APPROVAL_HOSTS", set())  # no approval step in this test
     resp = TestClient(main.app).post(
         "/webhook/alertmanager", json=webhook(alert(failure_type="web_down", host="cliens"))
     )
@@ -338,6 +357,7 @@ def test_an_approved_live_host_is_executed_while_the_rest_stays_dry_run(monkeypa
     monkeypatch.setattr(main, "KNOWN_HOSTS", {"cliens-local", "cliens"})
     monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", set())
     monkeypatch.setattr(main, "LIVE_HOSTS", {"cliens"})  # the owner approved the website
+    monkeypatch.setattr(main, "APPROVAL_HOSTS", set())  # no approval step in this test
     resp = TestClient(main.app).post(
         "/webhook/alertmanager",
         json=webhook(
@@ -350,3 +370,142 @@ def test_an_approved_live_host_is_executed_while_the_rest_stays_dry_run(monkeypa
     # A forced dry-run always wins over the live list.
     monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", {"cliens"})
     assert main.is_dry_run("cliens") is True
+
+
+# ---- CPU overload: restart only runaway work, never a traffic surge -----------------------
+@pytest.mark.parametrize(
+    ("now", "usual", "surge"),
+    [(0.2, 0.2, False), (0.9, 0.2, False), (1.3, 0.2, True), (12.0, 5.0, True), (None, 0.2, None)],
+)
+def test_traffic_surge_needs_double_the_usual_and_one_more_request_per_second(now, usual, surge):
+    assert policy.is_traffic_surge(policy.Traffic(now, usual)) is surge
+
+
+def test_cpu_overload_restarts_runaway_work_but_not_a_traffic_surge(monkeypatch):
+    guard = policy.Guard(cooldown_s=600, max_per_hour=6)
+    labels = {"alertname": "FailurePredicted", "host": "cliens-local", "failure_type": "cpu_spike"}
+    hosts = {"cliens-local"}
+    calm = policy.decide(labels, "firing", hosts, guard, policy.Traffic(0.2, 0.2))
+    assert (calm.action, calm.outcome) == ("restart_container", "execute")
+    assert "runaway work" in calm.reason
+    busy = policy.decide(labels, "firing", hosts, guard, policy.Traffic(9.0, 0.3))
+    assert (busy.action, busy.outcome) == ("notify_only", "skip")
+    assert "visitors cause the CPU load" in busy.reason
+    unknown = policy.decide(labels, "firing", hosts, guard, None)
+    assert unknown.outcome == "skip" and "cannot tell" in unknown.reason
+
+
+def test_cpu_alert_asks_prometheus_for_the_traffic_of_that_host_only(monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        main, "TRAFFIC_LOOKUP", lambda host: asked.append(host) or policy.Traffic(8, 0.1)
+    )
+    client = TestClient(main.app)
+    out = client.post("/webhook/alertmanager", json=webhook(alert(failure_type="cpu_spike"))).json()
+    assert out["outcomes"] == ["skipped"] and asked == ["cliens-local"]
+    client.post("/webhook/alertmanager", json=webhook(alert(failure_type="cpu_spike", host="evil")))
+    assert asked == ["cliens-local"]  # an unknown host is never put into a query
+
+
+def test_traffic_query_uses_the_median_before_the_episode(monkeypatch):
+    queries = []
+
+    def fake_value(expr):
+        queries.append(expr)
+        return 0.5
+
+    monkeypatch.setattr(main, "prometheus_value", fake_value)
+    assert main.traffic_for("cliens") == policy.Traffic(0.5, 0.5)
+    assert queries[0] == 'pmims:http_requests:rate1m{host="cliens"}'
+    assert "quantile_over_time(0.5" in queries[1] and "offset 15m" in queries[1]
+
+
+# ---- approvals: real fixes on the live site wait for a person ------------------------------
+@pytest.fixture
+def live_site(monkeypatch):
+    fake = FakeExecutor()
+    monkeypatch.setattr(main, "DRY_RUN", True)
+    monkeypatch.setattr(main, "EXECUTOR", fake)
+    monkeypatch.setattr(main, "KNOWN_HOSTS", {"cliens-local", "cliens"})
+    monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", set())
+    monkeypatch.setattr(main, "LIVE_HOSTS", {"cliens", "cliens-local"})
+    monkeypatch.setattr(main, "APPROVAL_HOSTS", {"cliens"})
+    return fake
+
+
+def test_a_live_site_fix_waits_for_approval_and_runs_once_approved(live_site):
+    client = TestClient(main.app)
+    out = client.post(
+        "/webhook/alertmanager",
+        json=webhook(alert(host="cliens"), alert(host="cliens-local")),
+    ).json()
+    assert out["outcomes"] == ["awaiting_approval", "success"]  # the copy stays automatic
+    assert live_site.calls == [("restart_container", "cliens-local")]
+    (waiting,) = client.get("/approvals").json()
+    assert waiting["host"] == "cliens" and waiting["action"] == "restart_container"
+    assert waiting["expires"] - waiting["created"] == pytest.approx(main.APPROVAL_TTL_S)
+
+    done = client.post(f"/approvals/{waiting['id']}", json={"decision": "approve", "by": "suman"})
+    assert done.json()["outcome"] == "success" and done.json()["decided_by"] == "suman"
+    assert live_site.calls[-1] == ("restart_container", "cliens")
+    assert client.get("/approvals").json() == []
+    again = client.post(f"/approvals/{waiting['id']}", json={"decision": "approve"})
+    assert again.status_code == 404  # an approval can only be used once
+
+
+def test_a_rejected_fix_never_runs_and_the_cooldown_still_holds(live_site):
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    (waiting,) = client.get("/approvals").json()
+    out = client.post(f"/approvals/{waiting['id']}", json={"decision": "reject"}).json()
+    assert out["outcome"] == "rejected" and live_site.calls == []
+    repeat = client.post("/webhook/alertmanager", json=webhook(alert(host="cliens"))).json()
+    assert repeat["outcomes"] == ["skipped"]  # no new approval request every repeat
+
+
+def test_approvals_expire_and_are_cancelled_when_the_alert_resolves(live_site, monkeypatch):
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    (waiting,) = client.get("/approvals").json()
+    monkeypatch.setattr(main.time, "time", lambda: waiting["expires"] + 1)
+    assert client.get("/approvals").json() == []
+    assert client.get("/actions", params={"host": "cliens"}).json()[0]["outcome"] == "expired"
+    monkeypatch.undo()
+
+    main.PENDING.clear()
+    main.GUARD = policy.Guard(cooldown_s=600, max_per_hour=6)
+    monkeypatch.setattr(main, "EXECUTOR", live_site)
+    monkeypatch.setattr(main, "KNOWN_HOSTS", {"cliens"})
+    monkeypatch.setattr(main, "LIVE_HOSTS", {"cliens"})
+    monkeypatch.setattr(main, "FORCE_DRY_RUN_HOSTS", set())
+    monkeypatch.setattr(main, "APPROVAL_HOSTS", {"cliens"})
+    monkeypatch.setattr(main, "TRAFFIC_LOOKUP", lambda host: policy.Traffic(0.2, 0.2))
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    resolved = alert(host="cliens")
+    resolved["status"] = "resolved"
+    client.post("/webhook/alertmanager", json=webhook(resolved))
+    assert client.get("/approvals").json() == []
+    outcomes = [a["outcome"] for a in client.get("/actions", params={"host": "cliens"}).json()]
+    assert "cancelled" in outcomes and live_site.calls == []
+
+
+def test_approval_requests_validate_their_input(live_site):
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    (waiting,) = client.get("/approvals").json()
+    bad = client.post(f"/approvals/{waiting['id']}", json={"decision": "maybe"})
+    assert bad.status_code == 422
+    bad = client.post(f"/approvals/{waiting['id']}", json={"decision": "approve", "by": "<x>"})
+    assert bad.status_code == 422
+    assert len(client.get("/approvals").json()) == 1 and live_site.calls == []
+
+
+def test_slack_is_told_an_approval_is_waiting_without_leaking_the_webhook(live_site, monkeypatch):
+    sent = []
+    monkeypatch.setattr(main, "SLACK_WEBHOOK_URL", "https://hooks.example/SECRET")
+    monkeypatch.setattr(main.httpx, "post", lambda url, json, timeout: sent.append(json))
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    assert len(sent) == 1 and "approval" in sent[0]["text"]
+    assert "SECRET" not in json.dumps(client.get("/approvals").json())
+    assert "SECRET" not in json.dumps(client.get("/health").json())
