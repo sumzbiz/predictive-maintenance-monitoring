@@ -2,6 +2,7 @@ fastapi==0.165.0
 uvicorn==0.54.0
 prometheus-client==0.26.0
 httpx==0.28.1
+slack_sdk==3.49.0  # approval buttons in Slack (Socket Mode, built-in WebSocket client)
 boto3==1.44.12  # the live CLIENS site's fixes (SSM Run Command) and its instance lookup
 # FastAPI 0.165's built-in telemetry calls opentelemetry-api's get_logger() with the 1.45 signature;
 # 1.46.0 changed it and every request failed with a TypeError (found 2026-12-05 on a rebuild).

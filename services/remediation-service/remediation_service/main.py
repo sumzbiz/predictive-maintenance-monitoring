@@ -21,7 +21,9 @@ import json
 import logging
 import os
 import secrets
+import threading
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -33,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from remediation_service.executors import make_routed_executor
 from remediation_service.policy import ALLOWLIST, Guard, Traffic, decide
+from remediation_service.slack_approvals import SlackApprovals
 
 # DRY_RUN is True unless explicitly set to "false": the safe default.
 DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
@@ -140,7 +143,14 @@ class AlertmanagerWebhook(BaseModel):
     alerts: list[Alert] = Field(default_factory=list)
 
 
-app = FastAPI(title="PMIMS remediation service")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Slack approval buttons (Socket Mode) when the tokens are set; otherwise nothing starts.
+    SLACK.start(slack_decide)
+    yield
+
+
+app = FastAPI(title="PMIMS remediation service", lifespan=lifespan)
 
 
 # ---- CPU overload: is the load coming from visitors? (policy.runaway_check) ----
@@ -202,6 +212,9 @@ class Approval:
 
 
 PENDING: dict[str, Approval] = {}
+# Decisions arrive from two threads (web requests and Slack's Socket Mode): one at a time.
+DECISIONS = threading.RLock()
+SLACK = SlackApprovals.from_env(CONTROL_ROOM_URL)
 
 
 class ApprovalDecision(BaseModel):
@@ -222,12 +235,16 @@ def notify_slack(text: str) -> None:
 def expire_pending(now: float | None = None) -> None:
     """Fixes nobody approved in time are dropped, and the audit says so."""
     now = time.time() if now is None else now
-    for approval in [a for a in PENDING.values() if a.expires <= now]:
-        del PENDING[approval.id]
-        ACTIONS.labels(approval.action, approval.host, "expired").inc()
-        audit({**approval.record, "outcome": "expired", "approval_id": approval.id,
-               "reason": "nobody approved it in time"})  # fmt: skip
-    PENDING_GAUGE.set(len(PENDING))
+    with DECISIONS:
+        for approval in [a for a in PENDING.values() if a.expires <= now]:
+            del PENDING[approval.id]
+            ACTIONS.labels(approval.action, approval.host, "expired").inc()
+            audit({**approval.record, "outcome": "expired", "approval_id": approval.id,
+                   "reason": "nobody approved it in time"})  # fmt: skip
+            SLACK.close_message(
+                approval.id, f":hourglass: Expired: nobody approved it in time ({approval.host})"
+            )
+        PENDING_GAUGE.set(len(PENDING))
 
 
 def request_approval(record: dict, action: str, host: str, operation: str) -> dict:
@@ -240,24 +257,30 @@ def request_approval(record: dict, action: str, host: str, operation: str) -> di
     PENDING_GAUGE.set(len(PENDING))
     ACTIONS.labels(action, host, "awaiting_approval").inc()
     minutes = round(APPROVAL_TTL_S / 60)
-    notify_slack(
-        f"PMIMS needs your approval: {ALLOWLIST.get(action, action)} on {host}"
-        f" ({record.get('summary') or record.get('alertname')}). Approve or reject it in"
-        f" Mission Control within {minutes} min: {CONTROL_ROOM_URL}"
-    )
+    # Buttons in Slack when the Slack app is set up; otherwise a plain message (webhook).
+    if not (SLACK.enabled and SLACK.post_approval(approval.public())):
+        notify_slack(
+            f"PMIMS needs your approval: {ALLOWLIST.get(action, action)} on {host}"
+            f" ({record.get('summary') or record.get('alertname')}). Approve or reject it in"
+            f" Mission Control within {minutes} min: {CONTROL_ROOM_URL}"
+        )
     return audit({**record, "outcome": "awaiting_approval", "operation": operation,
                   "approval_id": approval.id, "expires": round(approval.expires, 3)})  # fmt: skip
 
 
 def cancel_pending(host: str, failure_type: str) -> None:
     """The alert resolved before anyone approved its fix: nothing to do any more."""
-    for approval in [a for a in PENDING.values() if a.host == host
-                     and a.record.get("failure_type") == failure_type]:  # fmt: skip
-        del PENDING[approval.id]
-        ACTIONS.labels(approval.action, host, "cancelled").inc()
-        audit({**approval.record, "outcome": "cancelled", "approval_id": approval.id,
-               "reason": "the alert resolved before anyone approved the fix"})  # fmt: skip
-    PENDING_GAUGE.set(len(PENDING))
+    with DECISIONS:
+        for approval in [a for a in PENDING.values() if a.host == host
+                         and a.record.get("failure_type") == failure_type]:  # fmt: skip
+            del PENDING[approval.id]
+            ACTIONS.labels(approval.action, host, "cancelled").inc()
+            audit({**approval.record, "outcome": "cancelled", "approval_id": approval.id,
+                   "reason": "the alert resolved before anyone approved the fix"})  # fmt: skip
+            SLACK.close_message(
+                approval.id, f":heavy_check_mark: Cancelled: the problem cleared first ({host})"
+            )
+        PENDING_GAUGE.set(len(PENDING))
 
 
 def execute(record: dict, action: str, host: str, operation: str, **extra) -> dict:
@@ -368,17 +391,33 @@ def approvals() -> list[dict]:
 
 @app.post("/approvals/{approval_id}")
 def decide_approval(approval_id: str, body: ApprovalDecision) -> dict:
-    expire_pending()
-    approval = PENDING.pop(approval_id, None)
-    PENDING_GAUGE.set(len(PENDING))
+    try:
+        record = apply_decision(approval_id, body.decision, body.by)
+    except LookupError as exc:
+        raise HTTPException(404, "no such approval waiting (already decided, or expired)") from exc
+    SLACK.close_message(approval_id, f"{record['outcome']} ({body.decision} by {body.by})")
+    return record
+
+
+def apply_decision(approval_id: str, decision: str, by: str) -> dict:
+    """Approve (run the fix) or reject one waiting fix - from Mission Control or from Slack.
+    An approval is used once: a second click finds nothing (LookupError)."""
+    with DECISIONS:
+        expire_pending()
+        approval = PENDING.pop(approval_id, None)
+        PENDING_GAUGE.set(len(PENDING))
     if approval is None:
-        raise HTTPException(404, "no such approval waiting (already decided, or expired)")
-    if body.decision == "reject":
+        raise LookupError(approval_id)
+    if decision == "reject":
         ACTIONS.labels(approval.action, approval.host, "rejected").inc()
         return audit({**approval.record, "outcome": "rejected", "approval_id": approval.id,
-                      "decided_by": body.by, "operation": approval.operation})  # fmt: skip
+                      "decided_by": by, "operation": approval.operation})  # fmt: skip
     return execute(approval.record, approval.action, approval.host, approval.operation,
-                   approval_id=approval.id, decided_by=body.by)  # fmt: skip
+                   approval_id=approval.id, decided_by=by)  # fmt: skip
+
+
+def slack_decide(approval_id: str, decision: str, by: str) -> dict:
+    return apply_decision(approval_id, decision, by)
 
 
 @app.get("/health")
@@ -392,6 +431,7 @@ def health() -> dict:
         "force_dry_run_hosts": sorted(FORCE_DRY_RUN_HOSTS),
         "live_hosts": sorted(LIVE_HOSTS),
         "approval_hosts": sorted(APPROVAL_HOSTS),
+        "slack_buttons": SLACK.enabled,
         "approval_ttl_s": APPROVAL_TTL_S,
     }
 

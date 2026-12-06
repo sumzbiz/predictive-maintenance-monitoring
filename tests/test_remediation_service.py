@@ -528,3 +528,83 @@ def test_slack_is_told_an_approval_is_waiting_without_leaking_the_webhook(live_s
     assert len(sent) == 1 and "approval" in sent[0]["text"]
     assert "SECRET" not in json.dumps(client.get("/approvals").json())
     assert "SECRET" not in json.dumps(client.get("/health").json())
+
+
+# ---- Slack approval buttons (a fake Slack client: no real messages) -----------------------
+class FakeSlack:
+    def __init__(self):
+        self.posted, self.updated, self.ephemeral = [], [], []
+
+    def chat_postMessage(self, **kw):  # noqa: N802 - Slack SDK method names
+        self.posted.append(kw)
+        return {"channel": kw["channel"], "ts": f"1.{len(self.posted)}"}
+
+    def chat_update(self, **kw):  # noqa: N802
+        self.updated.append(kw)
+
+    def chat_postEphemeral(self, **kw):  # noqa: N802
+        self.ephemeral.append(kw)
+
+
+@pytest.fixture
+def slack(live_site, monkeypatch):
+    fake = FakeSlack()
+    app = main.SlackApprovals("xoxb-SECRET", "xapp-SECRET", "C1", {"U_OWNER"}, web_client=fake)
+    monkeypatch.setattr(main, "SLACK", app)
+    monkeypatch.setattr(main, "SLACK_WEBHOOK_URL", "https://hooks.example/SECRET")
+    sent = []
+    monkeypatch.setattr(main.httpx, "post", lambda url, json, timeout: sent.append(json))
+    return app, fake, sent
+
+
+def click(action_id, approval_id, user="U_OWNER"):
+    action = {"action_id": action_id, "value": approval_id}
+    user_info = {"id": user, "username": "suman"}
+    return {
+        "type": "block_actions",
+        "user": user_info,
+        "channel": {"id": "C1"},
+        "actions": [action],
+    }
+
+
+def test_slack_buttons_replace_the_plain_message_and_approve_once(slack, live_site):
+    app, fake, sent = slack
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    (waiting,) = client.get("/approvals").json()
+    assert sent == [] and len(fake.posted) == 1  # buttons instead of the webhook text
+    buttons = fake.posted[0]["blocks"][1]["elements"]
+    assert [b["value"] for b in buttons] == [waiting["id"], waiting["id"]]
+
+    text = app.handle_action(click("pmims_approve", waiting["id"]), main.slack_decide)
+    assert text.startswith("success") and "Slack @suman" in text
+    assert live_site.calls == [("restart_container", "cliens")]
+    assert (
+        client.get("/actions", params={"host": "cliens"}).json()[0]["decided_by"] == "Slack @suman"
+    )
+    again = app.handle_action(click("pmims_approve", waiting["id"]), main.slack_decide)
+    assert again == "already decided, or it expired" and len(live_site.calls) == 1
+
+
+def test_only_listed_slack_users_can_approve(slack, live_site):
+    app, fake, _ = slack
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    (waiting,) = client.get("/approvals").json()
+    text = app.handle_action(
+        click("pmims_approve", waiting["id"], user="U_STRANGER"), main.slack_decide
+    )
+    assert "not allowed" in text and live_site.calls == []
+    assert len(client.get("/approvals").json()) == 1  # still waiting for the owner
+
+
+def test_a_decision_in_mission_control_closes_the_slack_message(slack, live_site):
+    app, fake, _ = slack
+    client = TestClient(main.app)
+    client.post("/webhook/alertmanager", json=webhook(alert(host="cliens")))
+    (waiting,) = client.get("/approvals").json()
+    client.post(f"/approvals/{waiting['id']}", json={"decision": "reject", "by": "suman"})
+    assert len(fake.updated) == 1 and "rejected" in fake.updated[0]["text"]
+    health = json.dumps(client.get("/health").json())
+    assert "SECRET" not in health and '"slack_buttons": true' in health
