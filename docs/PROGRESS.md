@@ -678,4 +678,7 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
 ### Next / blockers
 - Owner: create the heartbeat check and set `HEARTBEAT_URL`; re-register the task
   (`make retrain-task`); decide whether to promote candidate v6 by hand.
-- Real Slack approve buttons need a Slack app (bot token, Socket Mode).
+- Slack approve buttons: code done (Socket Mode, approver list, tested with a fake Slack);
+  the Slack app itself is waiting for the owner's own workspace (RUNBOOK §5b).
+- Dead man's switch: healthchecks.io check live and green since 6 Dec 10:40 UTC;
+  retrain task re-registered (every 3 h).

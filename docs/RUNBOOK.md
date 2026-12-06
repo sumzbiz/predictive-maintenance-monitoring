@@ -104,6 +104,19 @@ Task Scheduler, in MLflow (experiment runs), in `data/logs/retrain.log` and in
 3. `make up`. Within a minute the check turns green. Test it: `docker stop pmims-alertmanager`;
    after the grace time the service alarms; `make up` again.
 
+## 5b. Approve / Reject buttons in Slack (optional, one-time setup)
+
+Without this, a live-site fix waits in Mission Control and Slack gets a plain message.
+1. https://api.slack.com/apps → Create an App → *Paste a manifest* →
+   `monitoring/slack/app-manifest.yml` (Socket Mode, scope `chat:write` only) → your workspace.
+2. *Basic Information → App-Level Tokens*: generate one with `connections:write` → `SLACK_APP_TOKEN`.
+3. *Install App* → install → copy the *Bot User OAuth Token* → `SLACK_BOT_TOKEN`.
+4. In Slack, add the app to the approvals channel; channel details → Channel ID →
+   `SLACK_CHANNEL_ID`. Your profile → *Copy member ID* → `SLACK_APPROVER_IDS` (comma list).
+5. `make up`. `curl -s localhost:8020/health` shows `"slack_buttons": true`.
+Only listed members can approve; a click by anyone else is refused (and logged). Socket Mode
+means Slack never connects in: the service opens the connection, so no public URL is needed.
+
 ## 6. Cleaning up
 
 * `make destroy`: the live CLIENS site and its AWS resources (asks you to type `destroy`).
