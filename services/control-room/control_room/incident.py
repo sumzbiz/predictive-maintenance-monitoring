@@ -27,6 +27,7 @@ NEVER = {
     "disk_fill": "the disk never got full",
     "memory_leak": "memory never ran out",
     "cpu_spike": "the CPU never maxed out",
+    "slow_database": "the API never got slow",
     "service_crash": "the API never went down",
     "web_down": "the website never went down",
 }
@@ -34,6 +35,7 @@ PROBLEM = {
     "disk_fill": "The disk started filling up",
     "memory_leak": "A memory leak started",
     "cpu_spike": "A CPU overload started",
+    "slow_database": "Heavy queries started piling up in the database",
     "service_crash": "Test started: the API will stop",
     "web_down": "Test started: the web server will stop",
 }

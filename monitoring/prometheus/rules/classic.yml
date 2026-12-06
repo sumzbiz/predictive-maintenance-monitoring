@@ -52,6 +52,19 @@ groups:
           reason: "Memory usage above 95 %"
           suggested_action: "restart_container"
 
+      - alert: ApiSlow
+        # The API answers slowly: p95 above 1 s for 2 minutes (a slow database, an overload).
+        expr: pmims:http_latency_p95:seconds >= 1
+        for: 2m
+        labels:
+          severity: warning
+          kind: reactive
+          failure_type: slow_database
+        annotations:
+          summary: "The API on {{ $labels.host }} is slow: p95 {{ $value | printf \"%.2f\" }} s"
+          reason: "95th-percentile response time above 1 second for 2 minutes"
+          suggested_action: "notify_only - check the database for long-running queries (pg_stat_activity)"
+
       - alert: CpuSaturated
         expr: pmims:cpu_utilisation:ratio > 0.9
         for: 5m

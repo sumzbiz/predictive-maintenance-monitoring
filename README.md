@@ -74,8 +74,14 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - **Dry-run by default.** The remediation service only logs what it would do. It acts for
   real only on hosts the owner lists in `.env`.
+- **A person approves live fixes.** A real fix for the live site waits in Mission Control
+  (reason, confidence, 15-minute countdown) and Slack is told. Approve runs it; reject or
+  silence drops it. The test copy repairs itself.
 - **Allowlist only.** It has four fixed actions (restart the API, restart the web server, clean
-  old logs, notify) with a cooldown and an hourly limit. It never runs arbitrary commands.
+  old logs, notify) with a cooldown and an hourly limit. It never runs arbitrary commands. A CPU
+  overload is restarted only when visitors are not causing it.
+- **The monitoring is monitored.** An always-firing heartbeat goes to an outside check, which
+  alarms when PMIMS falls silent (a dead man's switch).
 - **No open ports, no SSH.** The live site is watched and fixed through AWS SSM only, with a
   least-privilege IAM policy (`infra/iam/`).
 - **Failure tests never touch the live site.** The chaos toolkit runs on the copy only.
@@ -110,7 +116,7 @@ follow a live demo.
 | Machine learning | Python 3.12, scikit-learn (RandomForest, IsolationForest), statsmodels (Holt), MLflow |
 | Alerting and remediation | Alertmanager, Slack / Telegram, FastAPI, AWS SSM Run Command, Docker API |
 | Front end | Plain HTML, CSS and JavaScript, three.js (vendored), no build step |
-| Quality | pytest (121 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
+| Quality | pytest (146 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
 
 ## Quick start
 
@@ -138,8 +144,8 @@ The AWS session lasts 12 hours, and `make up` or `make creds` renews it.
 | Command | What it does |
 | --- | --- |
 | `make check` | everything CI runs: lint, tests, config validation, full-history secret scan |
-| `make retrain` | export the last week of data, retrain, promote only if better |
-| `make retrain-task` | install a weekly Windows task that runs `make retrain` |
+| `make retrain` | export the last week of data, retrain, promote only if it wins on data neither model has seen |
+| `make retrain-task` | install a Windows task that retrains weekly, or sooner when drift persists |
 | `make data-gen HOURS=3` | hours of labelled failure tests on the copy, in the background |
 | `make plan` / `make apply` | Terraform for the CLIENS site (`apply` asks first: paid resources) |
 | `make deploy` | build and deploy CLIENS through S3 + SSM (no SSH), then a smoke test |

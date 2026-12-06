@@ -160,9 +160,13 @@ def traffic_for(host: str) -> Traffic:
     15 minutes ago so the current episode does not raise its own baseline. `host` is always
     one of KNOWN_HOSTS here (checked by the caller), never free text."""
     series = f'pmims:http_requests:rate1m{{host="{host}"}}'
+    api_cpu = f'rate(container_cpu_usage_seconds_total{{host="{host}",name=~".*-api-1"}}[2m])'
+    all_cpu = f'rate(container_cpu_usage_seconds_total{{host="{host}",name!=""}}[2m])'
     return Traffic(
         now=prometheus_value(series),
         usual=prometheus_value(f"quantile_over_time(0.5, {series}[6h] offset 15m)"),
+        # the API container's share of all containers' CPU (cAdvisor, both hosts)
+        api_share=prometheus_value(f"sum({api_cpu}) / sum({all_cpu})"),
     )
 
 

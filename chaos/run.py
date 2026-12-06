@@ -49,8 +49,10 @@ UTC = dt.UTC
 
 REPO = Path(__file__).resolve().parent.parent
 AGENT = REPO / "chaos" / "agent.py"
+SLOW_DB = REPO / "chaos" / "slow_db.sh"
+SLOW_DB_MAX_WORKERS = 16  # concurrent burners at the end of the ramp (calibrated on the copy)
 DEFAULT_LABELS = REPO / "data" / "labels" / "cliens_events.jsonl"
-SCENARIO_NAMES = ("memory_leak", "cpu_spike", "service_crash", "web_down")
+SCENARIO_NAMES = ("memory_leak", "cpu_spike", "slow_database", "service_crash", "web_down")
 COPY_HOST = "cliens-local"  # the only host a test may target
 RECOVERY_WAIT_S = 600.0  # after the fault is removed, wait up to 10 min for the host to recover
 BUSY_EXIT = 3  # exit code: another test is still running on the copy (one test at a time)
@@ -86,6 +88,13 @@ class CliensCopyExecutor:
     agent_path = "/tmp/pmims_agent.py"  # noqa: S108 - inside the copy's API container
     API = "cliens-prod-local-api-1"
     WEB = "cliens-prod-local-web-1"
+    DB = "cliens-prod-local-db-1"
+    slow_db_path = "/tmp/pmims_slow_db.sh"  # noqa: S108 - inside the copy's db container
+    # During a slow-database test the database gets half a CPU, so the burners compete with the
+    # API's own queries (as on a small instance) without loading the whole host like a CPU
+    # overload. Calibrated: 1 CPU + 8 burners only reached p95 0.24 s. Afterwards the cap is
+    # set to every CPU Docker has: `docker update --cpus 0` is a no-op (0 = "leave as is").
+    DB_TEST_CPUS = "0.5"
     # t3.small: 2 vCPUs; 1700 MB for the API leaves ~300 MB of the 2 GiB for db, web, exporters.
     LIMITS = ("--cpus", "2", "--memory", "1700m", "--memory-swap", "1700m")
 
@@ -114,6 +123,27 @@ class CliensCopyExecutor:
         self.docker(
             "exec", container, "python3", self.agent_path, "stop", "--name", name, check=False
         )
+
+    def slow_db_start(self, target: str, ramp_s: float, deadline_s: float) -> None:
+        """Start chaos/slow_db.sh detached in the copy's database (CPU-heavy queries)."""
+        self.app_container(target)  # validates the target
+        self.docker("update", "--cpus", self.DB_TEST_CPUS, self.DB)
+        self.docker("cp", str(SLOW_DB), f"{self.DB}:{self.slow_db_path}")
+        self.docker(
+            "exec", "-d", self.DB, "bash", self.slow_db_path, "start",
+            str(int(ramp_s)), str(SLOW_DB_MAX_WORKERS), str(int(deadline_s)),
+        )  # fmt: skip
+
+    def slow_db_stop(self, target: str) -> None:
+        self.app_container(target)
+        self.docker("exec", self.DB, "bash", self.slow_db_path, "stop", check=False)
+        self.docker("update", "--cpus", self.docker_cpus(), self.DB, check=False)
+
+    def docker_cpus(self) -> str:
+        """Every CPU of the Docker host (= no cap); 2 if it cannot be read."""
+        out = self.docker("info", "--format", "{{.NCPU}}", check=False)
+        text = (getattr(out, "stdout", "") or "").strip()
+        return text if text.isdigit() and int(text) > 0 else "2"
 
     def stop_app(self, target: str) -> None:
         self.docker("stop", self.app_container(target))
@@ -154,6 +184,8 @@ class Scenario:
             ex.agent_start(target, ["leak", "--name", self.name, *ramp])
         elif self.name == "cpu_spike":
             ex.agent_start(target, ["cpu", "--name", self.name, *ramp])
+        elif self.name == "slow_database":
+            ex.slow_db_start(target, ramp_s, max_runtime_s(ramp_s, self.default_hold_minutes * 60))
 
     def on_ramp_end(self, ex, target: str) -> None:
         """The sudden faults happen at the end of the ramp."""
@@ -167,6 +199,8 @@ class Scenario:
             ex.start_app(target)
         elif self.name == "web_down":
             ex.start_web(target)
+        elif self.name == "slow_database":
+            ex.slow_db_stop(target)
         else:
             ex.agent_stop(target, self.name)
 
@@ -184,6 +218,13 @@ SCENARIOS = {
         'pmims:cpu_utilisation:ratio{{host="{host}"}} >= 0.9',
         6,  # > 5 min, so the reactive CpuSaturated alert (for: 5m) could fire for comparison
         "CPU load in the API rising to 100 % of the host's 2 vCPUs",
+    ),
+    "slow_database": Scenario(
+        "slow_database",
+        'pmims:http_latency_p95:seconds{{host="{host}"}} >= 1'
+        ' or pmims:http_error_ratio:rate1m{{host="{host}"}} >= 0.05',
+        5,
+        "heavy queries piling up in the database until the API answers in over a second",
     ),
     "service_crash": Scenario(
         "service_crash",

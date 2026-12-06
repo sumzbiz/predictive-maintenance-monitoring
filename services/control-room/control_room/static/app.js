@@ -11,6 +11,7 @@ const STATUS_WORDS = { healthy: "Clear", at_risk: "Storm warning", failing: "Dow
 const SCENARIO_WAVES = {
   memory_leak: { color: "var(--ch-memory)", d: "M1 22H8V19H15V16H22V12H29V9H36V5H43" },
   cpu_spike: { color: "var(--ch-cpu)", d: "M1 19L4 16L7 20L10 15L13 4L17 6L21 3L25 5L29 3L33 5L37 3L43 4" },
+  slow_database: { color: "var(--ch-risk)", d: "M1 20L6 19L11 20L16 18L21 17L26 14L31 12L36 8L40 6L43 4" },
   service_crash: { color: "var(--alarm)", d: "M1 12L4 9L7 14L10 10L13 13L16 9L19 12L20 23H43" },
   web_down: { color: "var(--caution)", d: "M1 12L4 9L7 14L10 10L13 13L16 9L19 12L21 11" },
 };
@@ -19,6 +20,7 @@ const WINDOW_S = 1800; // the monitors show the last 30 minutes
 const SCENARIO_WHAT = {
   memory_leak: "The API never gives memory back",
   cpu_spike: "A heavy job maxes both processors",
+  slow_database: "Heavy queries slow every answer down",
   service_crash: "The API stops, suddenly",
   web_down: "The web server stops; the API keeps running",
 };
@@ -33,7 +35,7 @@ const OUTCOME_WORDS = {
 };
 const PROBLEM_WORDS = {
   disk_fill: "Disk filling up", memory_leak: "Memory leak", cpu_spike: "CPU overload",
-  service_crash: "API crash", web_down: "Website down",
+  slow_database: "Slow database", service_crash: "API crash", web_down: "Website down",
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
