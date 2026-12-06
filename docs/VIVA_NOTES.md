@@ -221,8 +221,10 @@ the database was the busy one. Now the API container must use at least half of t
 Not any more without a person: real fixes on the live site wait in Mission Control as an
 approval card (reason, confidence, 15-minute countdown) and Slack is told. Approve runs the fix,
 Reject or expiry drops it; every outcome is in the audit log. The copy still repairs itself
-automatically so the tests stay end to end. Slack only gets a message, not buttons: buttons
-need a Slack app with a bot token (Socket Mode), the incoming webhook can only post.
+automatically so the tests stay end to end. With the Slack app set up (RUNBOOK §5b) the
+Slack message carries Approve / Reject buttons too: Socket Mode, so the service opens the
+connection outward and no public URL is needed; only members in `SLACK_APPROVER_IDS` can
+approve; Mission Control and Slack run the same code, and an approval works only once.
 
 **Q: How do you know a new model is really better before promoting it?**
 Both models are scored on the same data that neither has seen: everything newer than the
@@ -326,6 +328,5 @@ room; the forecast was chosen because it explains *prediction* without words.
 * Collect weeks of normal data → time-of-day/seasonality, then compare Prophet properly.
 * More CLIENS failure types: a failing upstream service, a filling disk on a copy with its own
   disk, file-descriptor leaks, lock contention in the database.
-* Real approve/reject buttons in Slack (a Slack app with Socket Mode, so no public endpoint).
 * Cost-aware remediation policies.
 * High availability: Prometheus pair or remote write; Alertmanager cluster.

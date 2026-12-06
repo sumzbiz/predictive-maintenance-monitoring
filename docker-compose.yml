@@ -229,6 +229,11 @@ services:
       APPROVAL_TTL_SECONDS: "900"
       # Slack is told when an approval is waiting (the same incoming webhook as Alertmanager's).
       SLACK_WEBHOOK_URL: "${SLACK_WEBHOOK_URL:-}"
+      # Approve / Reject buttons in Slack (Socket Mode: no public endpoint). Empty = off.
+      SLACK_BOT_TOKEN: "${SLACK_BOT_TOKEN:-}"
+      SLACK_APP_TOKEN: "${SLACK_APP_TOKEN:-}"
+      SLACK_CHANNEL_ID: "${SLACK_CHANNEL_ID:-}"
+      SLACK_APPROVER_IDS: "${SLACK_APPROVER_IDS:-}"
       CONTROL_ROOM_URL: http://localhost:8090
       # CPU overload: the traffic level decides whether a restart may help (runaway work).
       PROMETHEUS_URL: http://prometheus:9090

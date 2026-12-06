@@ -118,7 +118,7 @@ follow a live demo.
 | Machine learning | Python 3.12, scikit-learn (RandomForest, IsolationForest), statsmodels (Holt), MLflow |
 | Alerting and remediation | Alertmanager, Slack / Telegram, FastAPI, AWS SSM Run Command, Docker API |
 | Front end | Plain HTML, CSS and JavaScript, three.js (vendored), no build step |
-| Quality | pytest (147 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
+| Quality | pytest (150 tests), ruff, hadolint, promtool rule tests, Trivy, gitleaks, GitHub Actions |
 
 ## Quick start
 
