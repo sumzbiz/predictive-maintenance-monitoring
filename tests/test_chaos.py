@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import agent
 import export_dataset
@@ -124,7 +125,13 @@ COPY = chaos.COPY_HOST
 
 def test_only_the_cliens_copy_can_be_tested():
     assert COPY == "cliens-local"
-    assert set(chaos.SCENARIO_NAMES) == {"memory_leak", "cpu_spike", "service_crash", "web_down"}
+    assert set(chaos.SCENARIO_NAMES) == {
+        "memory_leak",
+        "cpu_spike",
+        "slow_database",
+        "service_crash",
+        "web_down",
+    }
     assert isinstance(chaos.make_executor(), chaos.CliensCopyExecutor)
     with pytest.raises(ValueError, match="only run on the CLIENS copy"):
         chaos.make_executor("aws")
@@ -307,7 +314,7 @@ def test_copy_executor_targets_only_the_copy_and_caps_it_first():
 def test_schedule_covers_every_scenario_within_budget():
     schedule = generate_dataset.build_schedule([COPY], hours=3, seed=1)
     steps = schedule[COPY]
-    assert {s.scenario for s in steps[:4]} == set(chaos.SCENARIO_NAMES)
+    assert {s.scenario for s in steps[:5]} == set(chaos.SCENARIO_NAMES)
     assert sum(s.minutes for s in steps) <= 3 * 60
     assert all(12 <= s.ramp_min <= 20 and s.target == COPY for s in steps)
 
@@ -403,7 +410,7 @@ def test_schedule_can_put_missing_scenarios_first():
     schedule = generate_dataset.build_schedule(["t1", "t2"], hours=3, seed=3, first=first)
     assert [s.scenario for s in schedule["t1"][:2]] == first
     assert [s.scenario for s in schedule["t2"][:2]] == first[::-1]
-    assert {s.scenario for s in schedule["t1"][:4]} == set(chaos.SCENARIO_NAMES)
+    assert {s.scenario for s in schedule["t1"][:5]} == set(chaos.SCENARIO_NAMES)
 
 
 def test_tee_writes_to_every_stream():
@@ -422,3 +429,37 @@ def test_schedule_can_be_limited_to_some_scenarios():
     steps = schedule[COPY]
     assert {s.scenario for s in steps} == set(allowed)
     assert {s.scenario for s in steps[:3]} == set(allowed)  # each once before any repeats
+
+
+def test_slow_database_touches_only_the_copys_database_and_always_uncaps_it():
+    calls = []
+
+    def runner(cmd, **_kw):
+        calls.append(cmd)
+        return SimpleNamespace(stdout="16" if cmd[:2] == ["docker", "info"] else "")
+
+    ex = chaos.CliensCopyExecutor(runner=runner)
+    chaos.SCENARIOS["slow_database"].start(ex, COPY, 600)
+    db = "cliens-prod-local-db-1"
+    assert calls[1] == ["docker", "update", "--cpus", "0.5", db]  # after the API's usual cap
+    assert calls[2][:2] == ["docker", "cp"] and calls[2][3] == f"{db}:/tmp/pmims_slow_db.sh"
+    assert calls[3][:6] == ["docker", "exec", "-d", db, "bash", "/tmp/pmims_slow_db.sh"]  # noqa: S108 - inside the db container
+    ramp, workers, deadline = calls[3][7:]
+    assert ramp == "600" and workers == str(chaos.SLOW_DB_MAX_WORKERS) and int(deadline) > 600
+    calls.clear()
+    chaos.SCENARIOS["slow_database"].stop(ex, COPY)
+    assert calls == [
+        ["docker", "exec", db, "bash", "/tmp/pmims_slow_db.sh", "stop"],  # noqa: S108
+        ["docker", "info", "--format", "{{.NCPU}}"],
+        ["docker", "update", "--cpus", "16", db],  # every CPU: `--cpus 0` would be a no-op
+    ]
+    with pytest.raises(ValueError):
+        ex.slow_db_start("cliens", 600, 900)  # never the live site
+
+
+def test_slow_db_script_is_cpu_only_bounded_and_tagged():
+    script = (chaos.REPO / "chaos" / "slow_db.sh").read_text()
+    assert "statement_timeout=60000" in script and "PGAPPNAME=$APP" in script
+    assert "pg_cancel_backend" in script and "deadline" in script
+    for forbidden in ("INSERT", "UPDATE ", "DELETE", "DROP", "CREATE", "LOCK"):
+        assert forbidden not in script  # no table is ever touched

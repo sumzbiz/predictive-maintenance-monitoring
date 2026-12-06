@@ -22,10 +22,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from control_room import incident, model_card, story
 from control_room.demo import SCENARIOS, SUDDEN, TARGETS, DemoError, DemoRunner
@@ -100,6 +101,8 @@ def normalise_alerts(raw: list[dict]) -> list[dict]:
     out = []
     for a in raw:
         labels, ann = a.get("labels", {}), a.get("annotations", {})
+        if labels.get("alertname") in story.ALWAYS_FIRING:
+            continue
         out.append(
             {
                 "alertname": labels.get("alertname", ""),
@@ -194,12 +197,13 @@ class Collector:
         keys = list(QUERIES)
         results = await asyncio.gather(*(self._instant(client, QUERIES[k]) for k in keys))
         values = dict(zip(keys, results, strict=True))
-        alerts_body, predictions, ml_health, rem_health, actions = await asyncio.gather(
+        alerts_body, predictions, ml_health, rem_health, actions, waiting = await asyncio.gather(
             self._get(client, "prometheus", f"{PROMETHEUS_URL}/api/v1/alerts"),
             self._get(client, "ml", f"{ML_URL}/predictions"),
             self._get(client, "ml", f"{ML_URL}/health"),
             self._get(client, "remediation", f"{REMEDIATION_URL}/health"),
             self._get(client, "remediation", f"{REMEDIATION_URL}/actions", limit=200),
+            self._get(client, "remediation", f"{REMEDIATION_URL}/approvals"),
         )
         alerts = normalise_alerts((alerts_body or {}).get("data", {}).get("alerts", []))
         predictions = predictions or {}
@@ -253,7 +257,12 @@ class Collector:
                     story.host_name(h) for h in (rem_health or {}).get("live_hosts", [])
                 ],
                 "actions_total": len(actions),
+                # real fixes on these hosts wait for a person (the live site)
+                "approval_hosts": [
+                    story.host_name(h) for h in (rem_health or {}).get("approval_hosts", [])
+                ],
             },
+            "approvals": approval_cards(waiting),
             "stage": story.pipeline_stage(hosts, alerts, actions, now),
             "demo": self.demo.status(),
             "events": self.log.latest(),
@@ -343,6 +352,27 @@ def recent_fix(actions: list[dict], host: str, now: float, window_s: float = 900
         "live": newest["outcome"] == "success",
         "text": story.ACTION_TEXT.get(newest.get("action", ""), newest.get("action", "")),
     }
+
+
+def approval_cards(waiting) -> list[dict]:
+    """The fixes waiting for a person, in plain words (Mission Control's approval card)."""
+    cards = []
+    for a in waiting if isinstance(waiting, list) else []:
+        cards.append(
+            {
+                "id": a.get("id"),
+                "host": a.get("host"),
+                "host_name": story.host_name(a.get("host", "")),
+                "action": a.get("action"),
+                "ask": story.APPROVAL_TEXT.get(
+                    a.get("action"), a.get("action_text", "apply a fix")
+                ),
+                "why": a.get("summary") or story.failure_name(a.get("failure_type")),
+                "confidence": a.get("confidence", ""),
+                "expires": a.get("expires"),
+            }
+        )
+    return cards
 
 
 def system_summary(hosts: dict[str, dict]) -> dict:
@@ -462,6 +492,45 @@ def demo_start(req: DemoRequest) -> dict:
 @app.post("/api/demo/stop")
 def demo_stop() -> dict:
     return {"stopped": DEMO.stop(), "demo": DEMO.status()}
+
+
+class ApprovalRequest(BaseModel):
+    decision: str = Field(pattern=r"^(approve|reject)$")
+
+
+def same_origin(request: Request) -> bool:
+    """A browser sends Origin with every POST: it must be this page itself, so another
+    website open in the same browser can never approve a fix (cross-site request forgery)."""
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True  # not a browser (curl, tests); the port is bound to 127.0.0.1 only
+    host = request.headers.get("host", "")
+    return origin in (f"http://{host}", f"https://{host}")
+
+
+@app.post("/api/approvals/{approval_id}")
+def approval_decision(
+    request: Request,
+    body: ApprovalRequest,
+    approval_id: str = PathParam(pattern=r"^[0-9a-f]{12}$"),
+) -> dict:
+    """Approve or reject a waiting fix (it runs in the remediation service, which logs it)."""
+    if not same_origin(request):
+        raise HTTPException(status_code=403, detail="approvals only from Mission Control itself")
+    try:
+        resp = httpx.post(
+            f"{REMEDIATION_URL}/approvals/{approval_id}",
+            json={"decision": body.decision, "by": "Mission Control"},
+            timeout=90,  # a fix on the live site waits for SSM (up to a minute)
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="the fix service is not reachable") from exc
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail="already decided, or it expired")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=502, detail="the fix service refused the request")
+    record = resp.json()
+    return {"outcome": record.get("outcome"), "entry": story.describe_action(record)}
 
 
 @app.get("/")

@@ -137,6 +137,9 @@ alertmanager-config: .env ## Render Alertmanager config + notification secrets f
 
 creds: ## Renew the 12-hour AWS session credentials (tunnel + live-site fixes)
 	$(IN_REPO) bash scripts/cliens_credentials.sh
+	@# Both containers read the file only when they are created (env_file): recreate them, or
+	@# they keep the expired credentials (2026-12-06: the live site was unwatched until then).
+	@if docker ps --format '{{.Names}}' | grep -q '^pmims-cliens-tunnel$$'; then 		$(IN_REPO) $(COMPOSE) up -d --no-deps --force-recreate cliens-tunnel remediation-service; 	fi
 
 targets: ## Write the live site's outside-check targets from CLIENS's Terraform output
 	@$(IN_REPO) mkdir -p $(TARGETS_DIR) && \
@@ -172,8 +175,8 @@ SCENARIO ?= memory_leak
 RAMP     ?= 10
 HOURS    ?= 3
 FIRST    ?=
-.PHONY: chaos data-gen data-gen-stop export-data e2e
-chaos: ## One labelled failure test on the copy (SCENARIO=memory_leak|cpu_spike|service_crash|web_down RAMP=10)
+.PHONY: chaos data-gen data-gen-stop copy-fixes-pause copy-fixes-resume export-data e2e
+chaos: ## One labelled failure test on the copy (SCENARIO=memory_leak|cpu_spike|slow_database|service_crash|web_down RAMP=10)
 	$(IN_REPO) $(PY) chaos/run.py --scenario $(SCENARIO) --ramp-minutes $(RAMP)
 
 data-gen: ## HOURS (default 3) of labelled tests on the copy, in the BACKGROUND (container pmims-datagen)
@@ -187,6 +190,15 @@ data-gen: ## HOURS (default 3) of labelled tests on the copy, in the BACKGROUND 
 data-gen-stop: ## Stop a running data generation cleanly
 	docker stop -t 120 pmims-datagen
 
+# Training data needs tests that reach their failure. An automatic fix on the copy stops a test
+# early, and such episodes are excluded from training ("ambiguous"). So pause the copy's fixes
+# (dry-run: still decided and logged) while generating data; the live site is not affected.
+copy-fixes-pause: ## Copy's automatic fixes -> dry-run (for make data-gen); the live site unchanged
+	$(IN_REPO) CLIENS_FORCE_DRY_RUN_HOSTS=cliens-local $(COMPOSE) up -d --no-deps --force-recreate remediation-service
+
+copy-fixes-resume: ## Undo copy-fixes-pause: back to the settings in .env
+	$(IN_REPO) $(COMPOSE) up -d --no-deps --force-recreate remediation-service
+
 export-data: ## Export the CLIENS hosts' metrics of all labelled tests to data/cliens/raw/
 	$(IN_REPO) $(PY) chaos/export_dataset.py
 
@@ -196,7 +208,7 @@ e2e: ## Failure test -> prediction -> alert -> fix -> recovery, with a report (S
 # ---------------------------------------------------------------------
 # AI - train, compare, promote only if better
 # ---------------------------------------------------------------------
-.PHONY: train retrain retrain-task retrain-task-remove notebooks experiments
+.PHONY: train retrain retrain-when-due retrain-task retrain-task-remove notebooks experiments
 MLFLOW_URI   ?= http://localhost:5000
 RETRAIN_DAYS ?= 7
 train: $(BIN)/activate ## Train + evaluate a candidate on all data (no promotion)
@@ -205,7 +217,10 @@ train: $(BIN)/activate ## Train + evaluate a candidate on all data (no promotion
 retrain: $(BIN)/activate ## Export the last RETRAIN_DAYS of CLIENS data, retrain, promote only if better
 	$(IN_REPO) RETRAIN_DAYS=$(RETRAIN_DAYS) MLFLOW_URI=$(MLFLOW_URI) bash scripts/retrain.sh
 
-retrain-task: ## Install the weekly Windows task that runs 'make retrain' (Sundays; catches up after sleep)
+retrain-when-due: $(BIN)/activate ## Retrain if a week has passed or drift persisted 6 h (the task runs this every 3 h)
+	$(IN_REPO) $(BIN)/python scripts/retrain_when_due.py
+
+retrain-task: ## Install the Windows task that runs 'make retrain-when-due' every 3 hours (catches up after sleep)
 	$(IN_REPO) powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$$(wslpath -w scripts/retrain_task.ps1)" -Install
 
 retrain-task-remove: ## Remove the weekly retrain task

@@ -332,7 +332,13 @@ def test_demo_can_be_switched_off(tmp_path):
     with pytest.raises(DemoError, match="switched off"):
         r.start("memory_leak", "cliens-local")
     assert calls == [] and r.stop() is False
-    assert set(demo.SCENARIOS) == {"memory_leak", "cpu_spike", "service_crash", "web_down"}
+    assert set(demo.SCENARIOS) == {
+        "memory_leak",
+        "cpu_spike",
+        "slow_database",
+        "service_crash",
+        "web_down",
+    }
     assert demo.TARGETS == ("cliens-local",)
 
 
@@ -489,3 +495,70 @@ def test_pipeline_ignores_the_held_back_risk_of_an_untrained_host():
     assert story.pipeline_stage(hosts, [], [], now=1000.0) == 2
     hosts["cliens-local"]["risk"] = 0.6
     assert story.pipeline_stage(hosts, [], [], now=1000.0) == 3
+
+
+# ---- fixes waiting for approval (the live site) ---------------------------------------------
+def test_approval_cards_and_log_lines_say_what_waits_and_what_happened():
+    from control_room import main
+
+    waiting = [
+        {
+            "id": "0123456789ab",
+            "host": "cliens",
+            "action": "restart_container",
+            "summary": "memory leak predicted",
+            "confidence": "82%",
+            "expires": 1000.0,
+        }
+    ]
+    (card,) = main.approval_cards(waiting)
+    assert card["ask"] == "restart the API" and card["host_name"] == story.host_name("cliens")
+    assert main.approval_cards(None) == []
+
+    base = {"host": "cliens", "action": "restart_container"}
+    texts = {
+        o: story.describe_action({**base, "outcome": o})["text"]
+        for o in ("awaiting_approval", "rejected", "expired", "cancelled")
+    }
+    assert "waits for your approval" in texts["awaiting_approval"]
+    assert all("nothing changed" in texts[o] for o in ("rejected", "expired", "cancelled"))
+    approved = story.describe_action(
+        {**base, "outcome": "success", "decided_by": "Mission Control"}
+    )
+    assert "approved by Mission Control" in approved["text"]
+    surge = story.describe_action({**base, "outcome": "skipped", "action": "notify_only",
+                                   "reason": "visitors cause the CPU load (9 req/s)"})  # fmt: skip
+    assert "comes from visitors" in surge["text"]
+
+
+def test_approvals_can_not_be_decided_from_another_website(monkeypatch):
+    from control_room import main
+    from fastapi.testclient import TestClient
+
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"host": "cliens", "action": "restart_container", "outcome": "rejected"}
+
+    monkeypatch.setattr(main.httpx, "post", lambda url, json, timeout: sent.append(json) or Resp())
+    client = TestClient(main.app)
+    url = "/api/approvals/0123456789ab"
+    evil = client.post(
+        url, json={"decision": "approve"}, headers={"Origin": "https://evil.example"}
+    )
+    assert evil.status_code == 403 and sent == []
+    assert client.post("/api/approvals/not-an-id", json={"decision": "approve"}).status_code == 422
+    assert client.post(url, json={"decision": "maybe"}).status_code == 422
+    ok = client.post(url, json={"decision": "reject"}, headers={"Origin": "http://testserver"})
+    assert ok.status_code == 200 and ok.json()["outcome"] == "rejected"
+    assert sent == [{"decision": "reject", "by": "Mission Control"}]
+
+
+def test_the_watchdog_is_never_shown():
+    from control_room import main
+
+    raw = [{"labels": {"alertname": "Watchdog"}, "annotations": {}, "state": "firing"}]
+    assert main.normalise_alerts(raw) == []

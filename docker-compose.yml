@@ -224,6 +224,14 @@ services:
       DRY_RUN: ${DRY_RUN:-true}
       FORCE_DRY_RUN_HOSTS: "${CLIENS_FORCE_DRY_RUN_HOSTS-cliens}"
       LIVE_HOSTS: "${CLIENS_LIVE_HOSTS-}"
+      # Real fixes on the live site wait for a person's approval in Mission Control (15 min).
+      APPROVAL_HOSTS: "${CLIENS_APPROVAL_HOSTS-cliens}"
+      APPROVAL_TTL_SECONDS: "900"
+      # Slack is told when an approval is waiting (the same incoming webhook as Alertmanager's).
+      SLACK_WEBHOOK_URL: "${SLACK_WEBHOOK_URL:-}"
+      CONTROL_ROOM_URL: http://localhost:8090
+      # CPU overload: the traffic level decides whether a restart may help (runaway work).
+      PROMETHEUS_URL: http://prometheus:9090
       COOLDOWN_SECONDS: "600"
       MAX_ACTIONS_PER_HOUR: "6"
       AUDIT_FILE: /var/log/pmims/remediation-audit.jsonl

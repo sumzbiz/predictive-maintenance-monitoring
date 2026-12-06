@@ -226,6 +226,10 @@ had also expired at 08:02. Nothing happened to the site itself.
 * The real lesson: a monitoring system has to be monitored. A laptop is fine for the project, a
   production site needs the monitoring on an always-on server (PMIMS's AWS mode) plus a
   "dead man's switch" - an external service that alarms when PMIMS stops reporting.
+  **Done 2026-12-06:** the always-firing `Watchdog` alert pings an outside heartbeat check
+  (`HEARTBEAT_URL` in `.env`, e.g. a free healthchecks.io check: period 5 min, grace 10 min).
+  If the PC sleeps or any link from Prometheus to Alertmanager breaks, the pings stop and the
+  outside service sends the alarm. An always-on server is still the real fix.
 
 ## How to run it
 

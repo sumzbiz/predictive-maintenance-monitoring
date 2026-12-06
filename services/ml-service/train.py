@@ -51,6 +51,47 @@ def should_promote(new: dict[str, float], current: dict[str, float] | None) -> t
     return False, f"{PRIMARY_METRIC} {score:.3f} <= production {old:.3f}"
 
 
+# The fair test needs enough unseen data to mean something.
+HOLDOUT_MIN_EPISODES = 3
+HOLDOUT_MIN_NORMAL_HOURS = 2.0
+QUIET_TOLERANCE = 0.5  # healthy-alert minutes per hour the challenger may add (rounding noise)
+
+
+def should_promote_on_holdout(
+    challenger: dict[str, float], production: dict[str, float], episodes: int, normal_hours: float
+) -> tuple[bool, str]:
+    """The fair promotion test (owner request 2026-12-06).
+
+    The old rule compared the candidate's cross-validated F1 with the F1 that production
+    reported when IT was trained - two numbers from different data. Here both models are scored
+    on the SAME recent data that neither has seen: everything newer than production's training.
+    The challenger is the new recipe trained only on data before that point (no peeking), so a
+    better score means a better model, not more data. If it wins, the full-data fit is promoted.
+    """
+    if episodes < HOLDOUT_MIN_EPISODES or normal_hours < HOLDOUT_MIN_NORMAL_HOURS:
+        return False, (
+            f"not enough unseen data since production was trained ({episodes} failure tests,"
+            f" {normal_hours:.1f} h normal; need {HOLDOUT_MIN_EPISODES} and"
+            f" {HOLDOUT_MIN_NORMAL_HOURS:.0f} h): production stays"
+        )
+    quiet = "ml_alert_min_while_healthy_per_hour"
+    new_f1, old_f1 = challenger.get("f1", 0.0), production.get("f1", 0.0)
+    new_q, old_q = challenger.get(quiet, 0.0), production.get(quiet, 0.0)
+    on = f"on {episodes} unseen tests + {normal_hours:.1f} h"
+    if new_f1 < MIN_PRIMARY:
+        return False, f"unseen-data F1 {new_f1:.3f} is below the quality gate {MIN_PRIMARY} ({on})"
+    if new_q > old_q + QUIET_TOLERANCE:
+        return False, (
+            f"more false-alert time on healthy hosts: {new_q:.2f} vs {old_q:.2f} min/h ({on})"
+        )
+    if new_f1 > old_f1 or (new_f1 == old_f1 and new_q < old_q):
+        return True, (
+            f"unseen-data F1 {new_f1:.3f} vs production {old_f1:.3f},"
+            f" healthy-alert {new_q:.2f} vs {old_q:.2f} min/h ({on})"
+        )
+    return False, f"unseen-data F1 {new_f1:.3f} <= production {old_f1:.3f} ({on})"
+
+
 def should_promote_with_new_hosts(
     new: dict[str, float],
     current: dict[str, float] | None,

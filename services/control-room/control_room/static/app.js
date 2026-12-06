@@ -11,6 +11,7 @@ const STATUS_WORDS = { healthy: "Clear", at_risk: "Storm warning", failing: "Dow
 const SCENARIO_WAVES = {
   memory_leak: { color: "var(--ch-memory)", d: "M1 22H8V19H15V16H22V12H29V9H36V5H43" },
   cpu_spike: { color: "var(--ch-cpu)", d: "M1 19L4 16L7 20L10 15L13 4L17 6L21 3L25 5L29 3L33 5L37 3L43 4" },
+  slow_database: { color: "var(--ch-risk)", d: "M1 20L6 19L11 20L16 18L21 17L26 14L31 12L36 8L40 6L43 4" },
   service_crash: { color: "var(--alarm)", d: "M1 12L4 9L7 14L10 10L13 13L16 9L19 12L20 23H43" },
   web_down: { color: "var(--caution)", d: "M1 12L4 9L7 14L10 10L13 13L16 9L19 12L21 11" },
 };
@@ -19,6 +20,7 @@ const WINDOW_S = 1800; // the monitors show the last 30 minutes
 const SCENARIO_WHAT = {
   memory_leak: "The API never gives memory back",
   cpu_spike: "A heavy job maxes both processors",
+  slow_database: "Heavy queries slow every answer down",
   service_crash: "The API stops, suddenly",
   web_down: "The web server stops; the API keeps running",
 };
@@ -33,7 +35,7 @@ const OUTCOME_WORDS = {
 };
 const PROBLEM_WORDS = {
   disk_fill: "Disk filling up", memory_leak: "Memory leak", cpu_spike: "CPU overload",
-  service_crash: "API crash", web_down: "Website down",
+  slow_database: "Slow database", service_crash: "API crash", web_down: "Website down",
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -274,6 +276,72 @@ function renderEvents(events) {
     text.textContent = e.text;
     li.append(time, text);
     list.append(li);
+  }
+}
+
+// ---------- fixes waiting for approval (the live site) ----------
+// A real fix on the live website is never applied on its own: it waits here (and Slack is
+// told) until someone approves or rejects it, or it expires after 15 minutes.
+const deciding = new Set(); // approval ids with a click in flight
+function renderApprovals(list) {
+  const box = $("#approvals");
+  box.hidden = !list.length;
+  const ids = new Set(list.map((a) => a.id));
+  for (const old of [...box.children]) if (!ids.has(old.dataset.id)) old.remove();
+  for (const a of list) {
+    let card = box.querySelector(`[data-id="${a.id}"]`);
+    if (!card) {
+      card = document.createElement("article");
+      card.className = "approval";
+      card.dataset.id = a.id;
+      const title = document.createElement("p");
+      title.className = "approval__title";
+      const why = document.createElement("p");
+      why.className = "approval__why";
+      const row = document.createElement("div");
+      row.className = "approval__row";
+      const left = document.createElement("span");
+      left.className = "approval__left";
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "approval__yes";
+      const reject = document.createElement("button");
+      reject.type = "button";
+      reject.className = "approval__no";
+      reject.textContent = "Reject";
+      approve.addEventListener("click", () => decideApproval(a.id, "approve", card));
+      reject.addEventListener("click", () => decideApproval(a.id, "reject", card));
+      row.append(left, reject, approve);
+      card.append(title, why, row);
+      box.append(card);
+    }
+    const ask = a.ask.charAt(0).toUpperCase() + a.ask.slice(1);
+    card.querySelector(".approval__title").textContent = `${ask} on the ${a.host_name}?`;
+    const sure = a.confidence ? ` (${a.confidence} sure)` : "";
+    card.querySelector(".approval__why").textContent = `Why: ${a.why}${sure}. The live website is only changed with your approval.`;
+    card.querySelector(".approval__yes").textContent = ask;
+    const left = Math.max(0, Math.round(a.expires - Date.now() / 1000));
+    card.querySelector(".approval__left").textContent = `Expires in ${mmss(left)}`;
+    for (const b of card.querySelectorAll("button")) b.disabled = deciding.has(a.id);
+  }
+}
+async function decideApproval(id, decision, card) {
+  if (deciding.has(id)) return;
+  deciding.add(id);
+  for (const b of card.querySelectorAll("button")) b.disabled = true;
+  card.querySelector(".approval__left").textContent = decision === "approve" ? "Applying the fix..." : "Rejecting...";
+  try {
+    await getJSON(`/api/approvals/${id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    });
+    card.remove();
+    $("#approvals").hidden = !$("#approvals").children.length;
+  } catch (err) {
+    card.querySelector(".approval__left").textContent = `Could not ${decision}: ${err.message}`;
+  } finally {
+    deciding.delete(id);
   }
 }
 
@@ -831,6 +899,7 @@ async function refreshState() {
     renderIncident(s.incident, s.time);
     renderHistory(s.history);
     renderEvents(s.events);
+    renderApprovals(s.approvals || []);
     renderDemo(s.demo);
     refreshModel(s.model.version, s.model.source);
     lastUpdate = Date.now();
