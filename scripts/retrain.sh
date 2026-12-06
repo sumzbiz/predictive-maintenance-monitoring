@@ -20,7 +20,7 @@ LOG="data/logs/retrain.log"
 mkdir -p "$(dirname "$LOG")"
 
 {
-  echo "===== retrain $(date -u +%Y-%m-%dT%H:%M:%SZ) (last ${DAYS} days) ====="
+  echo "===== retrain $(date -u +%Y-%m-%dT%H:%M:%SZ) (last ${DAYS} days; ${RETRAIN_REASON:-by hand}) ====="
   if ! curl -fsS --max-time 5 -o /dev/null http://localhost:9090/-/ready; then
     echo "Prometheus is not running - nothing exported, no training. Start the system: make up"
     exit 1
@@ -28,5 +28,7 @@ mkdir -p "$(dirname "$LOG")"
   "$PY" chaos/export_dataset.py --since-days "$DAYS" --env cliens-week
   # Low CPU priority: training must not slow down the copy whose metrics the AI is watching.
   nice -n 10 "$PY" scripts/cliens_train.py --promote --mlflow-uri "$MLFLOW"
+  # scripts/retrain_when_due.py counts the week (and the drift gap) from here
+  date +%s > data/logs/last_retrain
   echo "===== done $(date -u +%Y-%m-%dT%H:%M:%SZ) ====="
 } 2>&1 | tee -a "$LOG"

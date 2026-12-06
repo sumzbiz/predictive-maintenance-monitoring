@@ -82,6 +82,17 @@ DRIFT = Gauge(
     " (> 4 for 30 min = the model was not trained for this host's normal behaviour)",
     ["host", "signal"],
 )
+DRIFT_PSI = Gauge(
+    "pmims_ml_drift_psi",
+    "Population stability index of the live 35-min window vs the training data, per signal"
+    " (< 0.1 stable, > 0.25 shifted; models trained before drift guard v2 have none)",
+    ["host", "signal"],
+)
+DRIFT_KS = Gauge(
+    "pmims_ml_drift_ks",
+    "Kolmogorov-Smirnov statistic of the live 35-min window vs the training data (0..1)",
+    ["host", "signal"],
+)
 HOST_TRAINED = Gauge(
     "pmims_ml_host_trained",
     "1 if the loaded models were trained on this host's own data, 0 for a host they never saw"
@@ -152,12 +163,14 @@ async def check_prometheus(client: httpx.AsyncClient) -> bool:
         return False
 
 
-async def fetch_history(client: httpx.AsyncClient, now: float) -> pd.DataFrame:
-    """Last HISTORY_S seconds of every pmims:* series, as rows (timestamp, host, columns...)."""
+async def fetch_history(
+    client: httpx.AsyncClient, now: float, seconds: int = HISTORY_S, step: int = STEP_S
+) -> pd.DataFrame:
+    """Last `seconds` of every pmims:* series, as rows (timestamp, host, columns...)."""
     rows: dict[tuple[int, str], dict[str, float]] = {}
-    start = now - HISTORY_S
+    start = now - seconds
     for column, expr in PROM_SERIES.items():
-        params = {"query": expr, "start": start, "end": now, "step": STEP_S}
+        params = {"query": expr, "start": start, "end": now, "step": step}
         resp = await client.get(f"{PROMETHEUS_URL}/api/v1/query_range", params=params, timeout=20)
         resp.raise_for_status()
         for series in resp.json()["data"]["result"]:
@@ -175,7 +188,10 @@ async def fetch_history(client: httpx.AsyncClient, now: float) -> pd.DataFrame:
 
 
 def predict_hosts(
-    history: pd.DataFrame, bundle: ModelBundle | None, now: float | None = None
+    history: pd.DataFrame,
+    bundle: ModelBundle | None,
+    now: float | None = None,
+    long_history: pd.DataFrame | None = None,
 ) -> dict[str, dict]:
     """Predictions for the newest row of every host (pure function, unit-tested).
 
@@ -213,8 +229,9 @@ def predict_hosts(
         results[host]["trained_on_host"] = host in bundle.anomaly_models
         likely = max(FAILURE_TYPES, key=lambda t: probs.get(t, 0.0))
         results[host]["most_likely_failure"] = likely
+    long_by_host = dict(tuple(long_history.groupby("host"))) if long_history is not None else {}
     for host, raw in history.groupby("host"):
-        found = drift.host_drift(raw, bundle.reference)
+        found = drift.host_drift(raw, bundle.reference, long_by_host.get(host))
         if found:
             results[host]["drift"] = found
     return results
@@ -251,13 +268,36 @@ def publish(results: dict[str, dict]) -> None:
             _set(HOST_TRAINED, (host,), 1 if r.get("trained_on_host") else 0)
         for signal, score in r.get("drift", {}).get("by_signal", {}).items():
             _set(DRIFT, (host, signal), score)
+        for signal, value in r.get("drift", {}).get("psi", {}).items():
+            _set(DRIFT_PSI, (host, signal), value)
+        for signal, value in r.get("drift", {}).get("ks", {}).items():
+            _set(DRIFT_KS, (host, signal), value)
+
+
+# The 6-hour window for the drift guard's shape measures (PSI, KS), refreshed every 15 min.
+LONG_HISTORY: dict[str, object] = {"frame": None, "fetched": 0.0}
+LONG_REFRESH_S = 900
+LONG_STEP_S = 60
+
+
+async def long_history(client: httpx.AsyncClient, now: float) -> pd.DataFrame | None:
+    if now - LONG_HISTORY["fetched"] >= LONG_REFRESH_S:
+        try:
+            LONG_HISTORY["frame"] = await fetch_history(
+                client, now, drift.SHAPE_WINDOW_S, LONG_STEP_S
+            )
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            logger.warning("6-hour drift window not fetched: %s", exc)
+        LONG_HISTORY["fetched"] = now
+    return LONG_HISTORY["frame"]
 
 
 async def cycle(client: httpx.AsyncClient) -> None:
     started = time.time()
     await asyncio.to_thread(MODELS.refresh)
     history = await fetch_history(client, started)
-    results = await asyncio.to_thread(predict_hosts, history, MODELS.bundle, started)
+    long = await long_history(client, started)
+    results = await asyncio.to_thread(predict_hosts, history, MODELS.bundle, started, long)
     publish(results)
     LAST_PREDICTIONS.clear()
     LAST_PREDICTIONS.update(results)

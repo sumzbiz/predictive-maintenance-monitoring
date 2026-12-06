@@ -120,7 +120,7 @@ tests:
               reason: "The 35-min median of memory is 12.0 typical deviations away from what the model was trained on - this host's normal behaviour was never in the training data."
               suggested_action: "Retrain on data from this host (make retrain; it runs weekly anyway). FailurePredicted is suppressed for this host until then."
 
-  - name: a CPU warning suggests no automatic change (the CLIENS API cannot be scaled out)
+  - name: a CPU warning suggests a restart only for runaway work, never for a traffic surge
     interval: 30s
     input_series:
       - series: 'pmims_failure_probability{host="cliens-local",failure_type="any"}'
@@ -141,7 +141,7 @@ tests:
               confidence: "80%"
               reason: "The failure classifier recognises the build-up pattern of cpu_spike in the last 15 minutes of metrics (most likely type: 70%)."
               predicted_time: "within 30 minutes"
-              suggested_action: "notify_only - the CLIENS API runs one worker by design, so it cannot be scaled out"
+              suggested_action: "restart_container if the load is not from visitors (a runaway job); notify_only if it is a traffic surge"
 
   - name: site down while the API is up -> CliensSiteDown (restart_web); API down too -> unreachable
     interval: 30s
@@ -204,3 +204,30 @@ tests:
               summary: PMIMS is alive (this alert always fires; its absence is the alarm)
               reason: heartbeat of the monitoring itself (Prometheus -> Alertmanager -> outside check)
               suggested_action: none; if the outside check reports silence, wake the PC and run make up
+
+  - name: persistent drift - the shape (PSI) alone, held for 6 hours, triggers the retrain alert
+    interval: 1m
+    input_series:
+      - series: 'pmims_ml_drift{host="cliens",signal="cpu"}'
+        values: "1x420"
+      - series: 'pmims_ml_drift_psi{host="cliens",signal="cpu"}'
+        values: "0.9x420"
+      - series: 'pmims_ml_drift_psi{host="cliens",signal="memory"}'
+        values: "0.1x420"
+      - series: 'pmims_ml_drift_psi{host="cliens-local",signal="cpu"}'
+        values: "0.3x420"
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: ModelDriftPersistent
+        exp_alerts: []
+      - eval_time: 6h15m
+        alertname: ModelDriftPersistent
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              kind: meta
+              host: cliens
+            exp_annotations:
+              summary: "cliens: the data has differed from the training data for 6 hours"
+              reason: "Drift score 0.90 for 6 hours (median score above 4, or a population stability index above 0.5 over the last 6 hours)."
+              suggested_action: "notify_only - an automatic retrain starts within 3 hours (scripts/retrain_when_due.py); the new model replaces production only if it is better."
