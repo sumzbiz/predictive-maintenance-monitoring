@@ -32,6 +32,7 @@ FAILURE_NAMES = {
     "disk_fill": "a full disk",
     "memory_leak": "running out of memory",
     "cpu_spike": "a CPU overload",
+    "slow_database": "a slow database",
     "service_crash": "an API crash",
     "web_down": "the website going down",
     "unknown": "unusual behaviour",
@@ -186,6 +187,11 @@ def describe_action(record: dict) -> dict:
     reason = record.get("reason") or ""
     if reason.startswith("cooldown"):
         text = f"{who}: the same fix was just applied, so it is not repeated yet (10-minute pause)"
+    elif reason.startswith("the CPU load is not in the API"):
+        text = (
+            f"{who}: the CPU is busy outside the API, so restarting it would not help"
+            " - the team is notified"
+        )
     elif reason.startswith("visitors cause the CPU load"):
         text = (
             f"{who}: the load comes from visitors, so a restart would not help"

@@ -37,6 +37,8 @@ POLICY: dict[str, str] = {
     # voice-key failover state live in process memory), so it cannot be scaled out: people
     # are notified instead. See runaway_check().
     "cpu_spike": "restart_container",
+    # slow_database: no automatic fix. Restarting PostgreSQL would cut every user's session and
+    # risk the data; killing queries needs to know which are legitimate. People decide.
     # The public site stops answering while the API itself is still up.
     "web_down": "restart_web",
 }
@@ -51,12 +53,20 @@ SURGE_FACTOR = 2.0
 SURGE_MIN_EXTRA = 1.0  # req/s above the usual level
 
 
+# The restart only helps if the API itself burns the CPU. Found on 2026-12-06: a slow database
+# was classified as a CPU overload (the model had never seen one) and the API was restarted -
+# the failure came a minute later anyway. So: the API's share of the CPU must be at least this.
+MIN_API_CPU_SHARE = 0.5
+
+
 @dataclass(frozen=True)
 class Traffic:
-    """Requests per second on a host now, and its usual level (None = unknown)."""
+    """Requests per second on a host now, and its usual level, plus the API container's share
+    of all containers' CPU (cAdvisor on both hosts; None = unknown, e.g. a scrape gap)."""
 
     now: float | None
     usual: float | None
+    api_share: float | None = None
 
 
 def is_traffic_surge(traffic: Traffic) -> bool | None:
@@ -68,6 +78,11 @@ def is_traffic_surge(traffic: Traffic) -> bool | None:
 
 def runaway_check(traffic: Traffic | None) -> tuple[bool, str]:
     """May a CPU overload be fixed by restarting the API? Only if it is runaway work."""
+    if traffic and traffic.api_share is not None and traffic.api_share < MIN_API_CPU_SHARE:
+        return False, (
+            f"the CPU load is not in the API (it uses {traffic.api_share:.0%} of it):"
+            " a restart would not help, notify only"
+        )
     surge = is_traffic_surge(traffic) if traffic else None
     if surge is None:
         return (

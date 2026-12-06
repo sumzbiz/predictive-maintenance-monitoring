@@ -137,6 +137,9 @@ alertmanager-config: .env ## Render Alertmanager config + notification secrets f
 
 creds: ## Renew the 12-hour AWS session credentials (tunnel + live-site fixes)
 	$(IN_REPO) bash scripts/cliens_credentials.sh
+	@# Both containers read the file only when they are created (env_file): recreate them, or
+	@# they keep the expired credentials (2026-12-06: the live site was unwatched until then).
+	@if docker ps --format '{{.Names}}' | grep -q '^pmims-cliens-tunnel$$'; then 		$(IN_REPO) $(COMPOSE) up -d --no-deps --force-recreate cliens-tunnel remediation-service; 	fi
 
 targets: ## Write the live site's outside-check targets from CLIENS's Terraform output
 	@$(IN_REPO) mkdir -p $(TARGETS_DIR) && \
@@ -173,7 +176,7 @@ RAMP     ?= 10
 HOURS    ?= 3
 FIRST    ?=
 .PHONY: chaos data-gen data-gen-stop export-data e2e
-chaos: ## One labelled failure test on the copy (SCENARIO=memory_leak|cpu_spike|service_crash|web_down RAMP=10)
+chaos: ## One labelled failure test on the copy (SCENARIO=memory_leak|cpu_spike|slow_database|service_crash|web_down RAMP=10)
 	$(IN_REPO) $(PY) chaos/run.py --scenario $(SCENARIO) --ramp-minutes $(RAMP)
 
 data-gen: ## HOURS (default 3) of labelled tests on the copy, in the BACKGROUND (container pmims-datagen)

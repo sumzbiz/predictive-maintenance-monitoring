@@ -36,7 +36,7 @@ groups:
             in the last 15 minutes of metrics (most likely type: {{ $value | humanizePercentage }}).
           predicted_time: "within 30 minutes"
           suggested_action: >-
-            {{ if eq $labels.failure_type "disk_fill" }}clean_old_logs{{ else if eq $labels.failure_type "cpu_spike" }}restart_container if the load is not from visitors (a runaway job); notify_only if it is a traffic surge{{ else }}restart_container{{ end }}
+            {{ if eq $labels.failure_type "disk_fill" }}clean_old_logs{{ else if eq $labels.failure_type "slow_database" }}notify_only - check the database for long-running queries; no automatic fix{{ else if eq $labels.failure_type "cpu_spike" }}restart_container if the load is not from visitors (a runaway job); notify_only if it is a traffic surge{{ else }}restart_container{{ end }}
 
       - alert: ResourceExhaustionPredicted
         # Value in SECONDS (so the templates can use humanizeDuration). failure_type is derived

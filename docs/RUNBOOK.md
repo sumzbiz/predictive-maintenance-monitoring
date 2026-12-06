@@ -29,6 +29,7 @@ Pages: Control Room <http://localhost:8090> · Grafana <http://localhost:3000> �
 
 | Secret | Where |
 |---|---|
+| Heartbeat URL (dead man's switch) | `.env` `HEARTBEAT_URL` → `monitoring/alertmanager/generated/secrets/heartbeat_url` (gitignored) |
 | Slack webhook / Telegram bot token | `.env` → rendered into `monitoring/alertmanager/generated/secrets/` (gitignored) by `make up` |
 | Grafana admin password | `.env` (re-applied at every Grafana start) |
 | AWS | `~/.aws/credentials` profile `pmims` (IAM user `pmims-deployer`, never root keys) → 12-hour session credentials in `~/.config/pmims/cliens-aws.env` (mode 600) for the tunnel and the fixes |
@@ -55,7 +56,7 @@ blocks commits that contain secrets.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Everything on the live site's board is grey / "no data", its AI risk too; `cliens-tunnel` logs "no running CLIENS instance found" | the 12-hour session credentials expired (or the instance is stopped). Without fresh data (2 min) the ML service makes no predictions for the site, on purpose: warnings made without data were false (2 Dec, RESULTS §7.2) | `make creds` (or `make up`); predictions return with the data |
+| Everything on the live site's board is grey / "no data", its AI risk too; `cliens-tunnel` logs "no running CLIENS instance found" | the 12-hour session credentials expired (or the instance is stopped). Without fresh data (2 min) the ML service makes no predictions for the site, on purpose: warnings made without data were false (2 Dec, RESULTS §7.2) | `make creds` (or `make up`): it renews the credentials **and recreates** the tunnel and the remediation service, which read them only at creation (fixes waiting for approval are dropped; the alert asks again); predictions return with the data |
 | After the PC slept, Prometheus/Loki/remediation/Control Room are "Exited (127/128)": nothing watches the site | Docker Desktop restarted the containers before its WSL bind-mount bridge was ready; single-file mounts fail with "not a directory" (happened 2026-12-02: 4 h 45 min unwatched) | `make up`. Config is now mounted as directories, which survive this; the Docker socket is still a file mount (remediation, Control Room) |
 | The test copy's board shows the API down | the copy is stopped (e.g. after a reboot) | `make up` (or `make copy-up`): starts the stopped containers and re-applies the t3.small cap |
 | A failure test never reaches its failure | the copy's API is not capped (it can then use the whole PC) | `make copy-up` re-applies the cap; `chaos/run.py` applies it before every test too |
@@ -67,21 +68,40 @@ blocks commits that contain secrets.
 | Alertmanager: `lookup hooks.slack.com: no such host` | intermittent DNS inside Docker | transient; Alertmanager retries automatically |
 | Grafana login fails with the password from `.env` | Grafana keeps the password from its first start | fixed: it is re-applied at every start |
 | A host shows "still learning" and no AI risk | the loaded model has no training data for that host (`ModelNotTrainedForHost`) | `make retrain` once there is data for it (both CLIENS hosts are in model v4) |
+| The heartbeat service (healthchecks.io) says PMIMS is silent | the PC slept/is off, or Prometheus → Alertmanager → internet broke somewhere; the `Watchdog` pings stopped | `make up`; then `docker ps` and the Alertmanager page: `Watchdog` must be firing with receiver `heartbeat` |
+| An approval card waits in Mission Control (Slack: "PMIMS needs your approval") | a real fix for the live site is ready and waits for a person (15 min) | read the reason; **Approve** runs it, **Reject** drops it; doing nothing lets it expire. All three are audited (`/actions`) |
+| A CPU warning on a host, but no restart: "the load comes from visitors" | the request rate is more than double its usual level: a traffic surge, which a restart would not fix | watch it; scale the site by hand if it lasts (the API is one worker by design) |
+| `ModelDriftPersistent` fires | the data has differed from the training data for 6 hours | nothing to do: `make retrain-when-due` (task, every 3 h) retrains; the result is promoted only if it wins the fair test |
 | `ModelDriftDetected` fires | the host's normal data no longer looks like the model's training data (e.g. after a site update) | `FailurePredicted` is suppressed for that host; `make retrain` |
 | The weekly retrain did nothing | the PC was off/asleep and Docker or the stack was not running when the task caught up | `data/logs/retrain.log` says so; `make up`, then `make retrain` |
+| A retrain ran but kept production: "not enough unseen data since production was trained" | the fair test needs 3 new failure tests and 2 h of new normal data after production's training | run failure tests on the copy (`make data-gen HOURS=3`), then `make retrain` |
 | A freshly built PMIMS service fails every request: `TypeError: get_logger() takes 1 positional argument` | `opentelemetry-api` 1.46 (pulled in by FastAPI, unpinned) breaks FastAPI 0.165's built-in telemetry (4 Dec) | pinned `opentelemetry-api==1.45.2` in the services' `requirements.txt`; rebuild the service |
 | `ruff` fails on `notebooks/*.ipynb` | generated notebook code | excluded (`force-exclude`); regenerate with `make notebooks` |
 | CI: Trivy fails with HIGH findings in `debian` packages | a CVE was fixed in Debian after the base image was built | the Dockerfiles run `apt-get upgrade` (`SECURITY_REFRESH` build arg); re-run CI |
 | `gh` says the token is invalid | expired login | `gh auth login -h github.com` |
 
-## 5. Weekly retraining
+## 5. Retraining (weekly, or on persistent drift)
 
-`make retrain-task` registers the Windows task **PMIMS-weekly-retrain** (Sundays 11:00, for the
-logged-in user, no stored password). If the PC is asleep or off then, it runs as soon as possible
-afterwards. It calls `make retrain` in WSL: export the last 7 days of both CLIENS hosts,
-retrain on all data, log the run in MLflow, promote **only if it beats production** (overall
-F1). The ML service picks up a promoted model within 5 minutes. Check it in Task Scheduler,
-in MLflow (experiment runs) and in `data/logs/retrain.log`.
+`make retrain-task` registers the Windows task **PMIMS-weekly-retrain** (for the logged-in
+user, no stored password). Every 3 hours it runs `make retrain-when-due`, which retrains when a
+week has passed since the last retrain, or when `ModelDriftPersistent` fires and the last
+retrain is at least a day old; otherwise it only logs "not due". A missed run (PC asleep) runs
+as soon as possible. `make retrain` itself: export the last 7 days of both CLIENS hosts, retrain
+on all data, log the run in MLflow, then the **fair test**: production and a challenger trained
+only on older data are both scored on the data newer than production's training; promote only
+if the challenger wins. The ML service picks up a promoted model within 5 minutes. Check it in
+Task Scheduler, in MLflow (experiment runs), in `data/logs/retrain.log` and in
+`data/eval/<version>-cliens/holdout_comparison.json`. After changing the schedule, run
+`make retrain-task` again to re-register the task.
+
+## 5a. Dead man's switch (one-time setup)
+
+1. Create a free check at an outside heartbeat service (e.g. healthchecks.io): period 5 min,
+   grace 10 min; let it alert you by e-mail or Slack.
+2. Put its ping URL into `.env` as `HEARTBEAT_URL=https://...` (it must start with `https://`;
+   it is a secret: it stays out of git and out of the logs).
+3. `make up`. Within a minute the check turns green. Test it: `docker stop pmims-alertmanager`;
+   after the grace time the service alarms; `make up` again.
 
 ## 6. Cleaning up
 

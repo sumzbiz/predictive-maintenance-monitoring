@@ -332,7 +332,13 @@ def test_demo_can_be_switched_off(tmp_path):
     with pytest.raises(DemoError, match="switched off"):
         r.start("memory_leak", "cliens-local")
     assert calls == [] and r.stop() is False
-    assert set(demo.SCENARIOS) == {"memory_leak", "cpu_spike", "service_crash", "web_down"}
+    assert set(demo.SCENARIOS) == {
+        "memory_leak",
+        "cpu_spike",
+        "slow_database",
+        "service_crash",
+        "web_down",
+    }
     assert demo.TARGETS == ("cliens-local",)
 
 

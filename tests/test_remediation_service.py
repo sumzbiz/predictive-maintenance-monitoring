@@ -415,9 +415,28 @@ def test_traffic_query_uses_the_median_before_the_episode(monkeypatch):
         return 0.5
 
     monkeypatch.setattr(main, "prometheus_value", fake_value)
-    assert main.traffic_for("cliens") == policy.Traffic(0.5, 0.5)
+    assert main.traffic_for("cliens") == policy.Traffic(0.5, 0.5, 0.5)
     assert queries[0] == 'pmims:http_requests:rate1m{host="cliens"}'
     assert "quantile_over_time(0.5" in queries[1] and "offset 15m" in queries[1]
+    assert 'name=~".*-api-1"' in queries[2] and 'host="cliens"' in queries[2]
+
+
+def test_cpu_overload_outside_the_api_is_never_restarted():
+    # Found on the copy: a slow database looked like a CPU overload to the model (it had never
+    # seen one) and the API was restarted for nothing. The API must burn the CPU itself.
+    labels = {"alertname": "FailurePredicted", "host": "cliens-local", "failure_type": "cpu_spike"}
+    guard = policy.Guard(cooldown_s=600, max_per_hour=6)
+    db_busy = policy.decide(
+        labels, "firing", {"cliens-local"}, guard, policy.Traffic(0.1, 0.1, 0.08)
+    )
+    assert (db_busy.action, db_busy.outcome) == ("notify_only", "skip")
+    assert db_busy.reason.startswith("the CPU load is not in the API")
+    api_busy = policy.decide(
+        labels, "firing", {"cliens-local"}, guard, policy.Traffic(0.1, 0.1, 0.9)
+    )
+    assert api_busy.outcome == "execute"
+    unknown = policy.decide(labels, "firing", {"cliens-local"}, guard, policy.Traffic(0.1, 0.1))
+    assert unknown.outcome == "execute"  # no per-container data (scrape gap): traffic decides
 
 
 # ---- approvals: real fixes on the live site wait for a person ------------------------------

@@ -93,14 +93,19 @@ are trained (docs/CLIENS.md, results section 2). Both CLIENS hosts are in model 
    `pmims_anomaly_score{host}` (IsolationForest per host, normal data only),
    `pmims_time_to_exhaustion_hours{host, resource}` (Holt linear trend, critical level 95 %),
    and the **drift guard** `pmims_ml_drift{host, signal}`: the live 35-min median vs the model's
-   normal training data, in robust standard deviations.
+   normal training data, in robust standard deviations. Drift guard v2 adds the *shape* of each
+   signal over the last 6 hours: `pmims_ml_drift_psi` (population stability index) and
+   `pmims_ml_drift_ks` (Kolmogorov-Smirnov statistic), on fixed bins of "typical deviations"
+   (6 h, because 35 min of a slow signal does not sample its distribution: measured PSI ≈ 0.9
+   on a host's own healthy data).
 3. **Alert rules** (unit-tested with promtool, `monitoring/prometheus/tests/`):
    * predictive (`rules/predictive.yml`): `FailurePredicted` (P ≥ 0.5, most likely type as a
      label), `ResourceExhaustionPredicted` (< 1 h to 95 %), `AnomalyDetected` (info), plus
-     `PredictionsStale`, `ModelDriftDetected` and `ModelNotTrainedForHost` (meta). The
+     `PredictionsStale`, `ModelDriftDetected`, `ModelDriftPersistent` (6 h → automatic retrain)
+     and `ModelNotTrainedForHost` (meta). The
      predictive alerts need their condition for **2 minutes = 4 evaluations**.
-   * classic (`rules/classic.yml`): `CpuSaturated`, `MemoryExhausted`, `DiskFull`, `AppDown`,
-     `TargetDown`. They are the baseline the AI is compared with, and the safety net for
+   * classic (`rules/classic.yml`): `CpuSaturated`, `MemoryExhausted`, `DiskFull`, `ApiSlow`
+     (p95 ≥ 1 s), `AppDown`, `TargetDown`. They are the baseline the AI is compared with, and the safety net for
      sudden failures.
    * CLIENS site (`rules/cliens-alerts.yml`): `CliensSiteDown` (the outside check fails while
      the API answers: the web server is down), `CliensSiteUnreachable` (both down), and
@@ -109,7 +114,9 @@ are trained (docs/CLIENS.md, results section 2). Both CLIENS hosts are in model 
 4. **Alertmanager** sends every alert to the remediation webhook and warnings/criticals to
    Slack/Telegram (host, reason, confidence, predicted time, suggested action). A reactive alert
    for the same host + failure type **inhibits** the predictive one; drift and "not trained"
-   inhibit the classifier's alerts on that host.
+   inhibit the classifier's alerts on that host. The **dead man's switch** `Watchdog`
+   (`rules/watchdog.yml`, always firing) goes only to an outside heartbeat check
+   (`HEARTBEAT_URL`, every minute): when the pings stop, that service raises the alarm.
 5. **Remediation** maps `failure_type` → action with a fixed table, checks the host list,
    cooldown and hourly limit, then logs (dry-run) or executes, and audits every decision:
 
@@ -118,7 +125,28 @@ are trained (docs/CLIENS.md, results section 2). Both CLIENS hosts are in model 
 | memory_leak, service_crash | `restart_container` | `docker compose restart api` | restart `cliens-prod-local-api-1` |
 | web_down (`CliensSiteDown`) | `restart_web` | `docker compose restart web` | restart `cliens-prod-local-web-1` |
 | disk_fill | `clean_old_logs` | unused images/build cache > 1 day, container logs > 100 MB emptied | not offered (Docker Desktop's disk is shared with everything else) |
-| cpu_spike, anything else | `notify_only` | - (the API runs one worker by design: nothing to scale out) | - |
+| cpu_spike, load NOT from visitors | `restart_container` (ends the runaway work) | `docker compose restart api` | restart `cliens-prod-local-api-1` |
+| cpu_spike during a traffic surge, slow_database, anything else | `notify_only` | - (one API worker by design: nothing to scale out; a database restart would cut every session) | - |
+
+**CPU overload: visitors or runaway work?** At decision time the remediation service asks
+Prometheus for the host's requests per second now and their median over the 6 hours before
+the episode. A surge (more than double the usual *and* at least 1 req/s more) means visitors
+cause the load: a restart would not lower it, so people are notified. Normal traffic means a
+runaway job inside the API, which a restart ends. No traffic data: notify only. And the API must
+burn the CPU itself: the API container needs at least half of the CPU its host's containers use
+(cAdvisor), or the restart is skipped; without that data the traffic check alone decides. This was added after a
+slow-database test: model v4 (which had never seen one) called it a CPU overload, the API was
+restarted, and the failure came a minute later anyway.
+
+**Approval for the live site.** A *real* fix on a host in `APPROVAL_HOSTS` (default: the live
+site `cliens`) is not run at once: it waits up to 15 minutes in Mission Control (an approval card
+with the reason, the confidence and a countdown) and Slack is told through the incoming webhook.
+Approve runs it (audited with who approved), Reject or expiry drops it (audited), and an alert
+that resolves first cancels it. The cooldown applies while a fix waits, so a repeating alert
+does not ask again. The Control Room only forwards a decision when the request comes from its
+own page (Origin check), so another website open in the same browser cannot approve a fix.
+Real Slack buttons would need a Slack app (bot token + Socket Mode); the incoming webhook can
+only post.
 
 Dry-run per host: `FORCE_DRY_RUN_HOSTS` (always wins) > `LIVE_HOSTS` > the global `DRY_RUN`
 (default `true`). In `.env`: `CLIENS_LIVE_HOSTS=cliens,cliens-local` (the site since its owner's
@@ -133,6 +161,7 @@ containers: every container name is a constant and the target must be `cliens-lo
 | --- | --- | --- |
 | `memory_leak` | a process inside the API allocates memory until the kernel OOM-kills it | yes: builds up over 10-15 min |
 | `cpu_spike` | CPU load inside the API rising to 100 % of the 2 vCPUs | yes |
+| `slow_database` | a rising number of CPU-heavy PL/pgSQL loops in the copy's PostgreSQL (capped at half a CPU during the test, up to 16 concurrent loops), until the API's p95 latency passes 1 s | yes: builds up with the ramp |
 | `service_crash` | the API container stops | no: sudden. Tests detection + automatic restart |
 | `web_down` | the web server (Caddy) stops, the API keeps running | no: sudden. Tests `CliensSiteDown` → `restart_web` |
 
@@ -146,10 +175,17 @@ one (the Control Room asks it first with `--check`; data generation waits).
 
 `scripts/cliens_train.py`: features + labels from all CLIENS data (and the former lab's history
 data), timeline cross-validation (every host scored by a model that never saw that part),
-metrics per host group, final fit, MLflow run. **Promotion only if better**: the overall F1 must
-beat production's. A model that adds hosts production never saw is compared like-for-like
-per host group (model v4). `make retrain` runs it on the last week's data; a weekly Windows
-task calls it (`scripts/retrain_task.ps1`). The ML service reloads the `production` alias from
+metrics per host group, final fit, MLflow run. **Promotion only if better, on a fair test**:
+both production and a *challenger* (the new recipe trained only on data older than
+production's training cutoff, minus the 30-min horizon so no label peeks ahead) are scored on
+the data newer than that cutoff, which neither has seen. The full-data fit is promoted only if
+the challenger's F1 is higher without more alert time on healthy hosts; with fewer than 3 new
+failure tests or 2 h of new normal data, production stays. (Each bundle records
+`trained_until`; for model v4 it is its version time.) A model that adds hosts production never
+saw is compared like-for-like per host group (model v4). `make retrain` runs it on the last
+week's data. A Windows task runs `make retrain-when-due` every 3 hours
+(`scripts/retrain_task.ps1`): it retrains weekly, or sooner when `ModelDriftPersistent` fires
+(at most once a day). The ML service reloads the `production` alias from
 MLflow every 5 minutes.
 
 ## 8. Security design
