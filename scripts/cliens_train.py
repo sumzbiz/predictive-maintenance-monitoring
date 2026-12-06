@@ -36,7 +36,9 @@ import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "services" / "ml-service"))
+sys.path.insert(0, str(REPO / "chaos"))
 
+import run as chaos_run  # noqa: E402 - chaos/run.py (stdlib only): the scenario definitions
 import train  # noqa: E402 - services/ml-service/train.py (promotion rule, MLflow logging)
 from ml_service import evaluation, training  # noqa: E402
 from ml_service.labels import CLASSES, load_episodes  # noqa: E402
@@ -48,11 +50,13 @@ GROUPS = {
     "live": ("cliens",),  # the real site: normal data only, so only false alarms can happen
     "copy": ("cliens-local",),  # the local copy with the failure tests
 }
-# CLIENS has no fault switch, so its service crash is SUDDEN: minutes of normal data, then the
-# API stops. Labelling those minutes "a crash is coming" would teach the classifier that normal
-# data predicts a crash (= false alarms). These episodes measure the reactive path (detection,
-# restart) and are excluded from training like the smoke/end-to-end tests.
-SUDDEN = {("cliens-local", "service_crash")}
+# CLIENS has no fault switch, so a crash or a website outage is SUDDEN: minutes of normal data,
+# then the part stops. Labelling those minutes "a failure is coming" would teach the classifier
+# that normal data predicts a failure (= false alarms). These episodes measure the reactive path
+# (detection, restart) and are excluded from training like the smoke/end-to-end tests. Taken
+# from the scenarios' own `sudden` flag (chaos/run.py): a hand-kept list missed web_down once
+# (2026-12-06, the first data generation with website-down tests: training failed).
+SUDDEN = {(chaos_run.COPY_HOST, name) for name, sc in chaos_run.SCENARIOS.items() if sc.sudden}
 SHOWN = [  # the numbers worth reading side by side (all are in the saved reports)
     "precision", "recall", "f1", "false_alarm_rate", "type_accuracy", "ml_episodes",
     "ml_detection_rate", "ml_lead_time_median_min", "classic_lead_time_median_min",
