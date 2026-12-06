@@ -140,3 +140,24 @@ def test_dead_mans_switch_goes_only_to_the_heartbeat_and_its_url_stays_secret():
 
     rule = yaml.safe_load((ROOT / "monitoring/prometheus/rules/watchdog.yml").read_text())
     assert rule["groups"][0]["rules"][0]["expr"] == "vector(1)"
+
+
+def test_alertmanager_slack_uses_the_pmims_app_when_its_token_is_set():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import render_alertmanager
+
+    env = {
+        "SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/OLD/OLD/SECRET1",
+        "SLACK_BOT_TOKEN": "xoxb-SECRET2",
+        "SLACK_CHANNEL_ID": "C0ABC12345",
+    }
+    config, secrets = render_alertmanager.render(env, "http://r/webhook")
+    assert "SECRET" not in config
+    assert secrets == {"slack_bot_token": "xoxb-SECRET2"}  # the bot wins over the old webhook
+    notify = next(r for r in yaml.safe_load(config)["receivers"] if r["name"] == "notify")
+    slack = notify["slack_configs"][0]
+    assert slack["api_url"] == "https://slack.com/api/chat.postMessage"
+    assert slack["channel"] == "C0ABC12345"
+    assert slack["http_config"]["authorization"]["credentials_file"].endswith("/slack_bot_token")
+    with pytest.raises(SystemExit):  # a name like #alerts would silently go nowhere
+        render_alertmanager.render({**env, "SLACK_CHANNEL_ID": "#alerts"}, "http://r/webhook")

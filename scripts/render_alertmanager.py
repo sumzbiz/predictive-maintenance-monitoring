@@ -5,7 +5,8 @@ Why a generated file: Alertmanager cannot read environment variables, and the Sl
 Telegram bot token are secrets that must never be committed. This script writes
 
     <out>/alertmanager.yml          the config, which references the secrets by FILE path
-    <out>/secrets/slack_webhook_url (only if SLACK_WEBHOOK_URL is set)
+    <out>/secrets/slack_bot_token  (if SLACK_BOT_TOKEN + SLACK_CHANNEL_ID: the PMIMS Slack app)
+    <out>/secrets/slack_webhook_url (otherwise, if SLACK_WEBHOOK_URL is set)
     <out>/secrets/telegram_bot_token (only if TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID are set)
     <out>/secrets/heartbeat_url    (only if HEARTBEAT_URL is set: the dead man's switch)
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -50,7 +52,24 @@ def render(env: dict[str, str], remediation_url: str) -> tuple[str, dict[str, st
     """(alertmanager.yml text, {secret file name: value})."""
     secrets: dict[str, str] = {}
     integrations: list[str] = []
-    if env.get("SLACK_WEBHOOK_URL"):
+    slack_channel = env.get("SLACK_CHANNEL_ID", "")
+    if env.get("SLACK_BOT_TOKEN") and slack_channel:
+        # The PMIMS Slack app (the one with the approval buttons) posts the alerts too, so
+        # everything lands in one workspace and channel. Bearer token from a secret file.
+        if not re.fullmatch(r"[CG][A-Z0-9]{6,}", slack_channel):
+            raise SystemExit("SLACK_CHANNEL_ID must be a Slack channel ID (C0...), not a name")
+        secrets["slack_bot_token"] = env["SLACK_BOT_TOKEN"]
+        integrations.append(f"""\
+    slack_configs:
+      - api_url: https://slack.com/api/chat.postMessage
+        channel: '{slack_channel}'
+        http_config:
+          authorization:
+            credentials_file: {GENERATED_DIR}/secrets/slack_bot_token
+        send_resolved: true
+        title: '{{{{ template "pmims.title" . }}}}'
+        text: '{{{{ template "pmims.text" . }}}}'""")
+    elif env.get("SLACK_WEBHOOK_URL"):
         secrets["slack_webhook_url"] = env["SLACK_WEBHOOK_URL"]
         integrations.append(f"""\
     slack_configs:
@@ -156,7 +175,8 @@ def main(argv: list[str] | None = None) -> int:
             "HEARTBEAT_URL": "https://hc-ping.com/00000000-0000-0000-0000-000000000000",
         }
     else:
-        keys = ("SLACK_WEBHOOK_URL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HEARTBEAT_URL")
+        keys = ("SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID")
+        keys += ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HEARTBEAT_URL")
         env = {**load_env(args.env_file), **{k: v for k, v in os.environ.items() if k in keys}}
     config, secrets = render(env, args.remediation_url)
 

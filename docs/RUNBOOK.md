@@ -114,6 +114,8 @@ Without this, a live-site fix waits in Mission Control and Slack gets a plain me
 4. In Slack, add the app to the approvals channel; channel details → Channel ID →
    `SLACK_CHANNEL_ID`. Your profile → *Copy member ID* → `SLACK_APPROVER_IDS` (comma list).
 5. `make up`. `curl -s localhost:8020/health` shows `"slack_buttons": true`.
+   From then on the alerts go through the same app and channel too (the bot token wins over
+   `SLACK_WEBHOOK_URL`), so everything is in one place.
 Only listed members can approve; a click by anyone else is refused (and logged). Socket Mode
 means Slack never connects in: the service opens the connection, so no public URL is needed.
 
