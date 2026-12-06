@@ -12,8 +12,9 @@ evaluation, final fit), on two data sources:
     examples than CLIENS has yet, kept in training (owner decision: keep model v4's recipe)
 
 The metrics are reported for all data and for each group of hosts. Promotion (--promote):
-  * ordinary retraining (the production model already knows every host): train.py's rule -
-    the overall F1 must beat the production model's
+  * ordinary retraining (the production model already knows every host): the FAIR test -
+    both models scored on the recent data neither has seen (holdout_comparison below,
+    train.should_promote_on_holdout; owner request 2026-12-06)
   * a model that ADDS hosts production never saw: the per-group, like-for-like rule
     (train.should_promote_with_new_hosts, owner decision 2026-12-02; model v4)
 
@@ -24,6 +25,7 @@ The metrics are reported for all data and for each group of hosts. Promotion (--
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import sys
 import tempfile
@@ -34,7 +36,9 @@ import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "services" / "ml-service"))
+sys.path.insert(0, str(REPO / "chaos"))
 
+import run as chaos_run  # noqa: E402 - chaos/run.py (stdlib only): the scenario definitions
 import train  # noqa: E402 - services/ml-service/train.py (promotion rule, MLflow logging)
 from ml_service import evaluation, training  # noqa: E402
 from ml_service.labels import CLASSES, load_episodes  # noqa: E402
@@ -46,11 +50,13 @@ GROUPS = {
     "live": ("cliens",),  # the real site: normal data only, so only false alarms can happen
     "copy": ("cliens-local",),  # the local copy with the failure tests
 }
-# CLIENS has no fault switch, so its service crash is SUDDEN: minutes of normal data, then the
-# API stops. Labelling those minutes "a crash is coming" would teach the classifier that normal
-# data predicts a crash (= false alarms). These episodes measure the reactive path (detection,
-# restart) and are excluded from training like the smoke/end-to-end tests.
-SUDDEN = {("cliens-local", "service_crash")}
+# CLIENS has no fault switch, so a crash or a website outage is SUDDEN: minutes of normal data,
+# then the part stops. Labelling those minutes "a failure is coming" would teach the classifier
+# that normal data predicts a failure (= false alarms). These episodes measure the reactive path
+# (detection, restart) and are excluded from training like the smoke/end-to-end tests. Taken
+# from the scenarios' own `sudden` flag (chaos/run.py): a hand-kept list missed web_down once
+# (2026-12-06, the first data generation with website-down tests: training failed).
+SUDDEN = {(chaos_run.COPY_HOST, name) for name, sc in chaos_run.SCENARIOS.items() if sc.sudden}
 SHOWN = [  # the numbers worth reading side by side (all are in the saved reports)
     "precision", "recall", "f1", "false_alarm_rate", "type_accuracy", "ml_episodes",
     "ml_detection_rate", "ml_lead_time_median_min", "classic_lead_time_median_min",
@@ -93,6 +99,40 @@ def evaluate_group(frame, oof, episodes, cfg, excluded, hosts) -> dict[str, floa
         return normal_only_metrics(sub, sub_oof, cfg, theirs)
     metrics, _ = training.evaluate(sub, sub_oof, mine, cfg, theirs)
     return metrics
+
+
+def production_cutoff(production: ModelBundle) -> float:
+    """Newest data the production model may have seen. Bundles from before `trained_until`
+    existed: their version time (YYYYmmdd-HHMMSS, the training run) - no row can be newer."""
+    if getattr(production, "trained_until", None):
+        return float(production.trained_until)
+    return float(calendar.timegm(time.strptime(production.version, "%Y%m%d-%H%M%S")))
+
+
+def holdout_comparison(frame, episodes, excluded, cfg, production: ModelBundle) -> dict:
+    """Both models on the data newer than production's training (the fair test).
+
+    challenger = this recipe trained only on rows older than the cutoff minus the horizon
+    (a row's label looks one horizon ahead, so later rows would leak holdout failures).
+    Episodes that straddle the cutoff are left out of the scoring."""
+    cutoff = production_cutoff(production)
+    hold = frame[(frame["timestamp"] > cutoff) & frame["host"].isin(GROUPS["cliens"])]
+    hold_eps = [e for e in episodes if e.start > cutoff and e.host in GROUPS["cliens"]]
+    straddle = [e for e in episodes if e.start <= cutoff < e.end]
+    hold_excl = [e for e in excluded if e.end > cutoff] + straddle
+    out = {"cutoff": cutoff, "episodes": len(hold_eps), "rows": len(hold)}
+    if hold.empty:
+        return {**out, "normal_hours": 0.0}
+    challenger = training.fit_bundle(frame[frame["timestamp"] < cutoff - cfg.horizon_s], cfg)
+    scored = {}
+    for name, model in (("production", production), ("challenger", challenger)):
+        predicted = model.failure_probabilities(hold)
+        for cls in CLASSES[1:]:
+            if cls not in predicted:
+                predicted[cls] = 0.0
+        scored[name] = evaluate_group(hold, predicted, hold_eps, cfg, hold_excl, GROUPS["cliens"])
+    hours = scored["production"].get("normal_hours", 0.0)
+    return {**out, "normal_hours": hours, **scored}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -178,14 +218,25 @@ def main(argv: list[str] | None = None) -> int:
     print(f"reports: {report_dir}")
 
     if args.promote and not new_hosts:
-        # Ordinary retraining: the production model was trained on every host here, so only
-        # its own (cross-validated) metrics are a fair yardstick - train.should_promote.
+        # Ordinary retraining: the fair test on the data neither model has seen.
         import mlflow
+
+        fair = holdout_comparison(frame, episodes, excluded, cfg, production)
+        (report_dir / "holdout_comparison.json").write_text(
+            json.dumps(fair, indent=2, sort_keys=True, default=float)
+        )
+        print_holdout(fair)
+
+        def rule(new: dict, current: dict | None) -> tuple[bool, str]:
+            return train.should_promote_on_holdout(
+                fair.get("challenger", {}), fair.get("production", {}),
+                fair["episodes"], fair["normal_hours"],
+            )  # fmt: skip
 
         mlflow.set_tracking_uri(args.mlflow_uri)
         with tempfile.TemporaryDirectory() as tmp:
             bundle_path = bundle.save(Path(tmp) / "bundle.joblib")
-            verdict = train.log_and_promote(bundle_path, report_dir, cfg, overall)
+            verdict = train.log_and_promote(bundle_path, report_dir, cfg, overall, rule=rule)
         print(verdict)
         if "PROMOTED" in verdict:
             bundle.save(REPO / "models" / "production.joblib")
@@ -219,6 +270,18 @@ def main(argv: list[str] | None = None) -> int:
         if "PROMOTED" in verdict:
             bundle.save(REPO / "models" / "production.joblib")
     return 0
+
+
+def print_holdout(fair: dict) -> None:
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(fair["cutoff"]))
+    print(f"\nFair test - data since production's training ({when}):"
+          f" {fair['episodes']} failure tests, {fair['normal_hours']:.1f} h normal")  # fmt: skip
+    if "production" not in fair:
+        return
+    print(f"{'metric':40} {'production':>11} {'challenger':>11}")
+    for key in SHOWN:
+        cells = [fair["production"].get(key), fair["challenger"].get(key)]
+        print(f"{key:40} " + " ".join("          -" if v is None else f"{v:11.3f}" for v in cells))
 
 
 if __name__ == "__main__":

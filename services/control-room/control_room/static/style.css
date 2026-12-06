@@ -187,6 +187,21 @@ main { padding: 12px 20px; }
 }
 .pipeline { grid-area: pipe; }
 .log { grid-area: log; display: flex; flex-direction: column; min-height: 0; }
+/* a fix for the live site, waiting for a person: the one thing on the page that asks you */
+.approvals { display: grid; gap: 8px; margin: 0 0 10px; }
+.approval {
+  padding: 10px 12px; border-radius: 10px; border: 1px solid var(--caution);
+  background: color-mix(in srgb, var(--caution) 12%, var(--screen));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--caution) 30%, transparent), 0 10px 24px -16px var(--caution);
+}
+.approval__title { margin: 0; font-weight: 700; }
+.approval__why { margin: 3px 0 8px; color: var(--muted); font-size: 0.84rem; }
+.approval__row { display: flex; align-items: center; gap: 8px; }
+.approval__left { margin-right: auto; color: var(--caution); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.approval button { padding: 5px 12px; border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; border: 1px solid var(--edge-hi); background: transparent; color: var(--ink); }
+.approval .approval__yes { background: var(--caution); border-color: var(--caution); color: var(--on-accent); }
+.approval button:disabled { opacity: 0.55; cursor: wait; }
+.approval button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .incident { grid-area: inc; }
 .console { grid-area: console; }
 @media (min-width: 1200px) and (min-height: 620px) {

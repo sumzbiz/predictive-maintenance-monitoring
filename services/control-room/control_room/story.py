@@ -25,10 +25,14 @@ HELD_BACK_WHEN_UNTRAINED = {"FailurePredicted", "AnomalyDetected"}
 # Info-only alerts the remediation service records as "notify only" although nobody is
 # notified (severity info): bookkeeping, not decisions, so they are not shown as actions.
 BOOKKEEPING_ALERTS = {"ModelNotTrainedForHost"}
+# The dead man's switch always fires on purpose (monitoring/prometheus/rules/watchdog.yml):
+# not news, never shown.
+ALWAYS_FIRING = {"Watchdog"}
 FAILURE_NAMES = {
     "disk_fill": "a full disk",
     "memory_leak": "running out of memory",
     "cpu_spike": "a CPU overload",
+    "slow_database": "a slow database",
     "service_crash": "an API crash",
     "web_down": "the website going down",
     "unknown": "unusual behaviour",
@@ -38,6 +42,12 @@ ACTION_TEXT = {
     "restart_container": "restarted the API",
     "restart_web": "restarted the web server",
     "notify_only": "notified the team (no automatic fix for this)",
+}
+# What a waiting fix would do, as a request (Mission Control's approval card)
+APPROVAL_TEXT = {
+    "clean_old_logs": "free disk space",
+    "restart_container": "restart the API",
+    "restart_web": "restart the web server",
 }
 ENDED_NAMES = {  # "<server>: ... has ended"
     "FailurePredicted": "the AI warning",
@@ -150,8 +160,25 @@ def describe_action(record: dict) -> dict:
     who = host_name(record.get("host", ""))
     action = ACTION_TEXT.get(record.get("action", ""), record.get("action", "an action"))
     outcome = record.get("outcome")
+    by = record.get("decided_by")
+    if outcome == "success" and by:
+        text = f"Fix on {who}, approved by {by}: {action} - done"
+        return {"icon": "🛠️", "level": "ok", "text": text}
     if outcome == "success":
         return {"icon": "🛠️", "level": "ok", "text": f"Auto-fix on {who}: {action} - done"}
+    if outcome == "awaiting_approval":
+        ask = APPROVAL_TEXT.get(record.get("action"), action)
+        text = f"{who}: a fix is ready ({ask}) and waits for your approval"
+        return {"icon": "✋", "level": "warning", "text": text}
+    if outcome == "rejected":
+        text = f"{who}: the fix was rejected{f' by {by}' if by else ''} - nothing changed"
+        return {"icon": "✋", "level": "info", "text": text}
+    if outcome == "expired":
+        text = f"{who}: nobody approved the fix in time - nothing changed"
+        return {"icon": "⌛", "level": "warning", "text": text}
+    if outcome == "cancelled":
+        text = f"{who}: the problem cleared before the fix was approved - nothing changed"
+        return {"icon": "✔️", "level": "ok", "text": text}
     if outcome == "dry_run":
         text = f"Auto-fix on {who} would have {action} (safe test mode: nothing changed)"
         return {"icon": "🛠️", "level": "info", "text": text}
@@ -160,6 +187,16 @@ def describe_action(record: dict) -> dict:
     reason = record.get("reason") or ""
     if reason.startswith("cooldown"):
         text = f"{who}: the same fix was just applied, so it is not repeated yet (10-minute pause)"
+    elif reason.startswith("the CPU load is not in the API"):
+        text = (
+            f"{who}: the CPU is busy outside the API, so restarting it would not help"
+            " - the team is notified"
+        )
+    elif reason.startswith("visitors cause the CPU load"):
+        text = (
+            f"{who}: the load comes from visitors, so a restart would not help"
+            " - the team is notified"
+        )
     elif reason.startswith("rate limit"):
         text = f"{who}: auto-fix paused, the safety limit of fixes per hour is reached"
     else:

@@ -35,6 +35,9 @@ class ModelBundle:
     # Normal-operation statistics of the training data, for the drift guard (ml_service.drift).
     # A plain default (not a factory) so bundles saved before this field existed still load.
     reference: dict | None = None
+    # Unix time of the newest training row: data after it is unseen by this model, which is
+    # what the fair promotion test scores on (scripts/cliens_train.py, owner request 2026-12-06).
+    trained_until: float | None = None
 
     @property
     def classes(self) -> list[str]:

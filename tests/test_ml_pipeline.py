@@ -1,5 +1,7 @@
 """Tests for the ML pipeline on a small synthetic dataset with known failure ramps."""
 
+from types import SimpleNamespace
+
 import export_dataset
 import numpy as np
 import pandas as pd
@@ -161,6 +163,40 @@ def test_drift_guard_flags_a_shifted_host_but_not_a_normal_one():
     assert drift.host_drift(same, None) is None  # bundle without reference (older model)
 
 
+def test_drift_v2_psi_and_ks_see_a_changed_shape_that_the_median_misses():
+    rng = np.random.default_rng(2)
+    train = pd.DataFrame({"cpu": 0.30 + rng.normal(0, 0.05, 2000)})
+    ref = drift.reference_stats(train)
+    assert sum(ref["cpu"]["shares"]) == pytest.approx(1.0)
+    same = pd.DataFrame({"cpu": 0.30 + rng.normal(0, 0.05, 360)})  # 6 h at 1 min
+    found = drift.host_drift(same.tail(140), ref, same)
+    assert found["psi"]["cpu"] < 0.1 and found["ks"]["cpu"] < 0.15  # stable
+    # Same median, but now the host swings wildly: the median score cannot see it.
+    wild = pd.DataFrame({"cpu": 0.30 + rng.normal(0, 0.25, 360)})
+    found = drift.host_drift(wild.tail(140), ref, wild)
+    assert found["score"] < drift.THRESHOLD
+    assert found["psi"]["cpu"] > drift.PSI_THRESHOLD and found["ks"]["cpu"] > 0.2
+    # A nearly constant signal (disk) does not "drift" after a harmless 0.1-point change.
+    disk = pd.DataFrame({"disk": np.full(500, 0.070)})
+    disk_ref = drift.reference_stats(disk)
+    disk_now = pd.DataFrame({"disk": np.full(360, 0.071)})
+    moved = drift.host_drift(disk_now.tail(140), disk_ref, disk_now)
+    assert moved["psi"]["disk"] < 0.01
+    # References from before v2 (no shares) keep the median score only.
+    old = {"cpu": {k: v for k, v in ref["cpu"].items() if k != "shares"}}
+    assert drift.host_drift(same, old, same)["psi"] == {}
+    assert drift.host_drift(same, ref, same.head(100))["psi"] == {}  # under 3 h: no shape
+    assert drift.host_drift(same, ref)["psi"] == {}  # no 6-hour window (yet)
+
+
+def test_psi_and_ks_formulas():
+    even = np.full(4, 0.25)
+    assert drift.psi(even, even) == 0 and drift.ks(even, even) == 0
+    shifted = np.array([0.0, 0.0, 0.5, 0.5])
+    assert drift.ks(shifted, even) == pytest.approx(0.5)
+    assert drift.psi(shifted, even) > 1
+
+
 def test_load_episodes_from_events(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text(
@@ -315,3 +351,72 @@ def test_promotion_rule_for_a_model_that_adds_hosts():
     assert not rule({"f1": 0.9}, current, known, {**new_hosts, "f1": 0.6}, production_there)[0]
     louder = {**new_hosts, "ml_alert_min_while_healthy_per_hour": 60.0}
     assert not rule({"f1": 0.9}, current, known, louder, production_there)[0]
+
+
+def _load_script(name):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_retrain_when_due_weekly_or_on_persistent_drift_but_never_in_a_loop(tmp_path):
+    due = _load_script("retrain_when_due")
+    day = 86400
+    now = 100 * day
+    assert due.decide(now, None, []) == (True, "no retrain recorded yet")
+    assert due.decide(now, now - 8 * day, [])[0] is True  # a week has passed
+    assert due.decide(now, now - 2 * day, [])[0] is False  # not due, no drift
+    yes, why = due.decide(now, now - 2 * day, ["cliens"])
+    assert yes and "drift" in why and "cliens" in why
+    # Drift again 5 hours after a retrain (the new model was not better): wait, no loop.
+    no, why = due.decide(now, now - 5 * 3600, ["cliens"])
+    assert not no and "recent" in why
+    # Without Prometheus there is nothing to export: never retrain blind.
+    assert due.decide(now, None, None)[0] is False
+
+    stamp, log = tmp_path / "last_retrain", tmp_path / "retrain.log"
+    assert due.last_retrain(stamp, log) is None
+    log.write_text("===== retrain x =====\n===== done 1970-01-02T00:00:00Z =====\n")
+    assert due.last_retrain(stamp, log) == 86400  # retrains from before the stamp existed
+    stamp.write_text("12345\n")
+    assert due.last_retrain(stamp, log) == 12345.0
+
+
+def test_fair_promotion_on_unseen_data():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "services" / "ml-service" / "train.py"
+    spec = importlib.util.spec_from_file_location("train_cli", path)
+    train_cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train_cli)
+    rule = train_cli.should_promote_on_holdout
+    quiet = "ml_alert_min_while_healthy_per_hour"
+    prod = {"f1": 0.70, quiet: 1.0}
+    assert rule({"f1": 0.80, quiet: 1.2}, prod, 4, 10)[0]  # better F1, same quiet (tolerance)
+    assert not rule({"f1": 0.70, quiet: 1.0}, prod, 4, 10)[0]  # a tie keeps production
+    assert rule({"f1": 0.70, quiet: 0.2}, prod, 4, 10)[0]  # same F1, much quieter
+    no, why = rule({"f1": 0.90, quiet: 3.0}, prod, 4, 10)
+    assert not no and "false-alert" in why  # better F1 bought with noise: no
+    no, why = rule({"f1": 0.95, quiet: 0.0}, prod, 2, 10)
+    assert not no and "not enough unseen data" in why  # too few new failure tests
+    assert not rule({"f1": 0.95, quiet: 0.0}, prod, 5, 1.0)[0]  # too little normal data
+    assert not rule({"f1": 0.40, quiet: 0.0}, {"f1": 0.30, quiet: 0.0}, 5, 10)[0]  # quality gate
+
+
+def test_production_cutoff_uses_trained_until_or_the_version_time():
+    cliens_train = _load_script("cliens_train")
+
+    assert cliens_train.production_cutoff(SimpleNamespace(trained_until=123.0, version="x")) == 123
+    old = SimpleNamespace(version="20261202-020451")  # model v4, before trained_until existed
+    assert cliens_train.production_cutoff(old) == 1796177091  # 2026-12-02 02:04:51 UTC
+
+
+def test_every_sudden_scenario_is_kept_out_of_training():
+    cliens_train = _load_script("cliens_train")
+    assert {("cliens-local", "service_crash"), ("cliens-local", "web_down")} == cliens_train.SUDDEN

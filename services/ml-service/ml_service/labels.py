@@ -30,7 +30,7 @@ from pathlib import Path
 import pandas as pd
 
 NONE = "none"
-FAILURE_TYPES = ["disk_fill", "memory_leak", "cpu_spike", "service_crash"]
+FAILURE_TYPES = ["disk_fill", "memory_leak", "cpu_spike", "service_crash", "slow_database"]
 CLASSES = [NONE, *FAILURE_TYPES]
 NORMAL_BLOCK_S = 1200
 AFTER_EPISODE_S = 900  # = the longest feature window: how long rows "remember" an episode

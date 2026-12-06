@@ -98,11 +98,11 @@ class Watcher(threading.Thread):
         if self.remediation is None:
             url = f"{self.args.remediation}/actions?host={host}&limit=50"
             for record in reversed(get_json(url)):
-                if record["ts"] >= self.started and record.get("outcome") in (
-                    "dry_run",
-                    "success",
-                    "failed",
-                ):
+                # a fix (dry-run or executed), or a notify-only decision: for a failure with
+                # no safe automatic fix (slow_database, a traffic surge) notifying IS the action
+                decided = record.get("outcome") in ("dry_run", "success", "failed")
+                notified = record.get("action") == "notify_only" and record.get("alertname")
+                if record["ts"] >= self.started and (decided or notified):
                     self.remediation = record
                     break
 

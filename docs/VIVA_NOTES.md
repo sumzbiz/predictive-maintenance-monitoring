@@ -199,9 +199,48 @@ page too.
 **Q: What happens if the monitoring itself goes down?**
 It happened: the PC slept, Docker Desktop restarted, and the containers that mount single files
 did not come back, so for 4 h 45 min nothing watched the CLIENS site and no alert could fire.
-Silence looked like health. The fix for production is to run the monitoring on an always-on
-server and add a dead man's switch: a heartbeat alert that an outside service expects, which
-pages someone when the heartbeat stops (docs/CLIENS.md section 8).
+Silence looked like health. Now there is a dead man's switch: the `Watchdog` rule
+(`vector(1)`) always fires, Alertmanager sends it every minute to an outside heartbeat check
+(`HEARTBEAT_URL`), and that service alarms when the pings stop - whatever broke (PC asleep,
+Prometheus down, Alertmanager down, no internet). The alarm comes from outside because a broken
+system cannot report its own silence. Production still needs an always-on monitoring server.
+
+**Q: Why does a CPU overload sometimes restart the API and sometimes not?**
+Because a restart only helps if the load is runaway work inside the API (a stuck job). If
+visitors cause it, the restart drops their requests and the load comes straight back, and the
+API runs one worker by design, so it cannot be scaled out. At decision time the remediation
+service compares requests per second now with their median over the 6 hours before the
+episode: more than double and at least 1 req/s more is a surge → notify only; otherwise
+restart. Verified on the copy: warning after 3.9 min, restart 35 s later, failure prevented.
+A second condition came from a test that went wrong: in a slow-database test the model (never
+trained on one) said "CPU overload", traffic was normal, so the API was restarted - pointlessly,
+the database was the busy one. Now the API container must use at least half of the CPU
+(cAdvisor); otherwise the team is only notified.
+
+**Q: Can the system change the live website on its own?**
+Not any more without a person: real fixes on the live site wait in Mission Control as an
+approval card (reason, confidence, 15-minute countdown) and Slack is told. Approve runs the fix,
+Reject or expiry drops it; every outcome is in the audit log. The copy still repairs itself
+automatically so the tests stay end to end. Slack only gets a message, not buttons: buttons
+need a Slack app with a bot token (Socket Mode), the incoming webhook can only post.
+
+**Q: How do you know a new model is really better before promoting it?**
+Both models are scored on the same data that neither has seen: everything newer than the
+production model's training. The challenger is the new recipe trained only on data before that
+point (minus the 30-min label horizon, so no label peeks into the test period). If the
+challenger wins on F1 without more alert time on healthy hosts, the full-data model is
+promoted. Before, the new model's cross-validated F1 was compared with the F1 production had
+reported on its own, older data: two numbers from different data.
+
+**Q: What is PSI and why a 6-hour window?**
+The population stability index compares the share of values in each bin: Σ (live% − train%) ·
+ln(live% / train%). The bins are in "typical deviations from the training median", so a nearly
+constant signal like disk does not look shifted after a 0.1-point change. On a host's own
+healthy data PSI was about 0.9 on 35-minute windows (35 minutes of a slow signal do not sample
+its distribution), up to 1.2 on 2 h, and 0.05–0.25 on 6 h. So the shape is measured over 6 h,
+and the alarm threshold is 0.5: twice the worst healthy value, not the textbook 0.25.
+Drift for 6 hours (`ModelDriftPersistent`) starts a retrain automatically, at most once a day,
+and the result still has to win the fair promotion test.
 
 **Q: What does PMIMS predict when the live site's data stops arriving?**
 Nothing - on purpose. A host whose newest data is older than 2 minutes gets no predictions, and
@@ -259,25 +298,34 @@ room; the forecast was chosen because it explains *prediction* without words.
 * The live site has very little real traffic: most of its requests are PMIMS's own outside
   checks, so "normal" is a quiet site.
 * The monitoring runs on a PC: when it sleeps, nothing watches the site (it happened: 4 h 45 min
-  once, and the PC was off for most of 2-4 Dec), and the weekly retraining only runs when it is
-  awake. Production needs an always-on monitoring server and a dead man's switch.
+  once, and the PC was off for most of 2-4 Dec), and retraining only runs when it is awake. The
+  dead man's switch now makes this loud (an outside check alarms), but it does not fix it:
+  production needs an always-on monitoring server.
 * Time-of-day features exist but are unused: a few days of data would only teach the model when
   tests ran.
 * After-effects: 15-min windows "remember" a recovered test. Reduced, not gone *(lab: 0.7 min
   local / 0.3 min AWS of alert per recovery on average, RESULTS §5.1)*.
 * Every new host needs its own data before its classifier is trusted (see above).
-* No automatic fix for CPU overload (one API worker by design) and no disk test on the copy.
-* The weekly promotion compares the new model's cross-validated F1 with the F1 recorded for the
-  production model when it was trained - on older, smaller data, so not strictly like-for-like.
-  A fairer test needs a held-out week that neither model has seen.
+* CPU overload is fixed automatically only for runaway work; a real traffic surge cannot be
+  fixed (one API worker by design). The surge test uses request rate only: on a site this quiet
+  a few health checks dominate it. No disk test on the copy.
+* The slow-database test is a CPU-starved database; real slow databases also come from locks,
+  missing indexes and I/O, which it does not reproduce. No automatic fix for it.
+* The fair promotion test needs new failure tests to decide: with fewer than 3 since
+  production's training, production simply stays. And it compares recipes, not data: the
+  challenger trains only on data older than production's cutoff, so it can never learn a
+  failure type that appears only in the newer data. On 6 Dec that kept model v4 (F1 0.900 on
+  the unseen tests) over a challenger (0.819) although the full-data candidate had seen the
+  new slow-database tests (RESULTS §7.3). A fix: score per failure type, or let new types count
+  separately.
+* Drift v2's thresholds come from a few days of one site's data (6 six-hour windows).
 
 ## 4. Future work
 
-* Move the monitoring to an always-on server (or next to the site) and add a dead man's switch.
+* Move the monitoring to an always-on server (or next to the site).
 * Collect weeks of normal data → time-of-day/seasonality, then compare Prophet properly.
-* More CLIENS failure types: a slow database, a failing upstream service, a filling disk on a
-  copy with its own disk, file-descriptor leaks.
-* Drift guard v2: per-signal distributions (PSI / KS test) instead of a median shift, and
-  automatic retraining when drift persists (now: alert + suppression, retraining is manual).
-* Cost-aware remediation policies and an approval step in Slack for live actions.
+* More CLIENS failure types: a failing upstream service, a filling disk on a copy with its own
+  disk, file-descriptor leaks, lock contention in the database.
+* Real approve/reject buttons in Slack (a Slack app with Socket Mode, so no public endpoint).
+* Cost-aware remediation policies.
 * High availability: Prometheus pair or remote write; Alertmanager cluster.

@@ -27,6 +27,7 @@ from pathlib import Path
 SCENARIOS = {
     "memory_leak": "Memory leak",
     "cpu_spike": "CPU overload",
+    "slow_database": "Slow database",
     "service_crash": "API crash",
     "web_down": "Website down",
 }
