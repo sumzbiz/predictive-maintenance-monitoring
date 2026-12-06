@@ -8,6 +8,9 @@ Alertmanager sends every alert here (webhook). For each alert the service:
      host's executor (the live CLIENS site: AWS SSM Run Command; its copy on this PC: Docker);
   3. writes an audit record for every decision, including skips: JSON lines to stdout
      (-> Promtail -> Loki -> Grafana), to AUDIT_FILE, and to GET /actions.
+  4. a REAL fix on a host in APPROVAL_HOSTS (default: the live site) is not run at once: it
+     waits up to APPROVAL_TTL_SECONDS for a person to approve or reject it in Mission Control
+     (GET /approvals, POST /approvals/{id}); Slack is told that an approval is waiting.
 """
 
 from __future__ import annotations
@@ -17,15 +20,19 @@ import datetime as dt
 import json
 import logging
 import os
+import secrets
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from fastapi import FastAPI, Response
+import httpx
+from fastapi import FastAPI, HTTPException, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
 from pydantic import BaseModel, Field
 
 from remediation_service.executors import make_routed_executor
-from remediation_service.policy import ALLOWLIST, Guard, decide
+from remediation_service.policy import ALLOWLIST, Guard, Traffic, decide
 
 # DRY_RUN is True unless explicitly set to "false": the safe default.
 DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
@@ -47,6 +54,14 @@ FORCE_DRY_RUN_HOSTS = {
 # Hosts their owner approved for live fixes, executed even while DRY_RUN is on
 # (the CLIENS website, 2026-12-02). FORCE_DRY_RUN_HOSTS still wins over this list.
 LIVE_HOSTS = {h.strip() for h in os.getenv("LIVE_HOSTS", "").split(",") if h.strip()}
+# Real fixes on these hosts wait for a person's approval (the live site by default; owner
+# request 2026-12-06). Dry-run decisions need none: nothing happens anyway.
+APPROVAL_HOSTS = {h.strip() for h in os.getenv("APPROVAL_HOSTS", "cliens").split(",") if h.strip()}
+APPROVAL_TTL_S = float(os.getenv("APPROVAL_TTL_SECONDS", "900"))  # 15 min, then it expires
+# Slack incoming webhook: tells people an approval is waiting (never logged or returned).
+SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "")
+CONTROL_ROOM_URL = os.getenv("CONTROL_ROOM_URL", "http://localhost:8090")
+PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://prometheus:9090")
 
 
 def is_dry_run(host: str) -> bool:
@@ -76,9 +91,13 @@ ACTIONS = Counter(
 )
 DRY_RUN_GAUGE = Gauge("pmims_remediation_dry_run", "1 if the service runs in DRY_RUN mode")
 DRY_RUN_GAUGE.set(1 if DRY_RUN else 0)
+PENDING_GAUGE = Gauge(
+    "pmims_remediation_pending_approvals", "Fixes waiting for a person's approval"
+)
 
 RECENT: collections.deque[dict] = collections.deque(maxlen=500)
-GUARDED_OUTCOMES = {"success", "failed", "dry_run"}  # the decisions GUARD.record() counted
+# the decisions GUARD.record() counted (a fix waiting for approval holds the cooldown too)
+GUARDED_OUTCOMES = {"success", "failed", "dry_run", "awaiting_approval"}
 
 
 def load_audit(path: str, limit: int = 500) -> list[dict]:
@@ -124,6 +143,136 @@ class AlertmanagerWebhook(BaseModel):
 app = FastAPI(title="PMIMS remediation service")
 
 
+# ---- CPU overload: is the load coming from visitors? (policy.runaway_check) ----
+def prometheus_value(expr: str) -> float | None:
+    """The first value of an instant query, or None (no data, Prometheus unreachable)."""
+    try:
+        resp = httpx.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": expr}, timeout=5)
+        resp.raise_for_status()
+        result = resp.json()["data"]["result"]
+        return float(result[0]["value"][1]) if result else None
+    except (httpx.HTTPError, KeyError, IndexError, ValueError):
+        return None
+
+
+def traffic_for(host: str) -> Traffic:
+    """Requests per second now, and the usual level: the median of the last 6 hours, ending
+    15 minutes ago so the current episode does not raise its own baseline. `host` is always
+    one of KNOWN_HOSTS here (checked by the caller), never free text."""
+    series = f'pmims:http_requests:rate1m{{host="{host}"}}'
+    return Traffic(
+        now=prometheus_value(series),
+        usual=prometheus_value(f"quantile_over_time(0.5, {series}[6h] offset 15m)"),
+    )
+
+
+TRAFFIC_LOOKUP = traffic_for  # replaced in the tests
+
+
+# ---- approvals: real fixes on APPROVAL_HOSTS wait for a person ----
+@dataclass
+class Approval:
+    id: str
+    host: str
+    action: str
+    operation: str
+    record: dict
+    created: float
+    expires: float
+
+    def public(self) -> dict:
+        return {
+            "id": self.id,
+            "host": self.host,
+            "action": self.action,
+            "action_text": ALLOWLIST.get(self.action, self.action),
+            "failure_type": self.record.get("failure_type", ""),
+            "alertname": self.record.get("alertname", ""),
+            "summary": self.record.get("summary", ""),
+            "confidence": self.record.get("confidence", ""),
+            "reason": self.record.get("reason", ""),
+            "operation": self.operation,
+            "created": round(self.created, 3),
+            "expires": round(self.expires, 3),
+        }
+
+
+PENDING: dict[str, Approval] = {}
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["approve", "reject"]
+    by: str = Field(default="mission-control", max_length=40, pattern=r"^[A-Za-z0-9 ._@-]+$")
+
+
+def notify_slack(text: str) -> None:
+    """Best effort: a message to the Slack incoming webhook (the URL is never logged)."""
+    if not SLACK_WEBHOOK_URL:
+        return
+    try:
+        httpx.post(SLACK_WEBHOOK_URL, json={"text": text}, timeout=5)
+    except httpx.HTTPError as exc:
+        logger.warning("slack notification failed: %s", type(exc).__name__)
+
+
+def expire_pending(now: float | None = None) -> None:
+    """Fixes nobody approved in time are dropped, and the audit says so."""
+    now = time.time() if now is None else now
+    for approval in [a for a in PENDING.values() if a.expires <= now]:
+        del PENDING[approval.id]
+        ACTIONS.labels(approval.action, approval.host, "expired").inc()
+        audit({**approval.record, "outcome": "expired", "approval_id": approval.id,
+               "reason": "nobody approved it in time"})  # fmt: skip
+    PENDING_GAUGE.set(len(PENDING))
+
+
+def request_approval(record: dict, action: str, host: str, operation: str) -> dict:
+    now = time.time()
+    approval = Approval(
+        id=secrets.token_hex(6), host=host, action=action, operation=operation,
+        record=record, created=now, expires=now + APPROVAL_TTL_S,
+    )  # fmt: skip
+    PENDING[approval.id] = approval
+    PENDING_GAUGE.set(len(PENDING))
+    ACTIONS.labels(action, host, "awaiting_approval").inc()
+    minutes = round(APPROVAL_TTL_S / 60)
+    notify_slack(
+        f"PMIMS needs your approval: {ALLOWLIST.get(action, action)} on {host}"
+        f" ({record.get('summary') or record.get('alertname')}). Approve or reject it in"
+        f" Mission Control within {minutes} min: {CONTROL_ROOM_URL}"
+    )
+    return audit({**record, "outcome": "awaiting_approval", "operation": operation,
+                  "approval_id": approval.id, "expires": round(approval.expires, 3)})  # fmt: skip
+
+
+def cancel_pending(host: str, failure_type: str) -> None:
+    """The alert resolved before anyone approved its fix: nothing to do any more."""
+    for approval in [a for a in PENDING.values() if a.host == host
+                     and a.record.get("failure_type") == failure_type]:  # fmt: skip
+        del PENDING[approval.id]
+        ACTIONS.labels(approval.action, host, "cancelled").inc()
+        audit({**approval.record, "outcome": "cancelled", "approval_id": approval.id,
+               "reason": "the alert resolved before anyone approved the fix"})  # fmt: skip
+    PENDING_GAUGE.set(len(PENDING))
+
+
+def execute(record: dict, action: str, host: str, operation: str, **extra) -> dict:
+    started = time.monotonic()
+    result = EXECUTOR.run(action, host)
+    outcome = "success" if result.ok else "failed"
+    ACTIONS.labels(action, host, outcome).inc()
+    return audit(
+        {
+            **record,
+            "outcome": outcome,
+            "operation": operation,
+            "result": result.detail,
+            "duration_s": round(time.monotonic() - started, 2),
+            **extra,
+        }
+    )
+
+
 def audit(record: dict) -> dict:
     """One JSON line per decision: stdout (Loki), audit file, and the in-memory list."""
     now = time.time()
@@ -151,7 +300,17 @@ def audit(record: dict) -> dict:
 def handle(alert: Alert) -> dict:
     labels = alert.labels
     host = labels.get("host", "unknown")
-    decision = decide(labels, alert.status, KNOWN_HOSTS, GUARD)
+    expire_pending()
+    if alert.status != "firing":
+        cancel_pending(host, labels.get("failure_type", ""))
+    traffic = None
+    if (
+        labels.get("failure_type") == "cpu_spike"
+        and host in KNOWN_HOSTS
+        and alert.status == "firing"
+    ):
+        traffic = TRAFFIC_LOOKUP(host)
+    decision = decide(labels, alert.status, KNOWN_HOSTS, GUARD, traffic)
     record = {
         "event": "remediation",
         "alertname": labels.get("alertname", "unknown"),
@@ -174,20 +333,9 @@ def handle(alert: Alert) -> dict:
     if is_dry_run(host):
         ACTIONS.labels(decision.action, host, "dry_run").inc()
         return audit({**record, "outcome": "dry_run", "operation": operation})
-
-    started = time.monotonic()
-    result = EXECUTOR.run(decision.action, host)
-    outcome = "success" if result.ok else "failed"
-    ACTIONS.labels(decision.action, host, outcome).inc()
-    return audit(
-        {
-            **record,
-            "outcome": outcome,
-            "operation": operation,
-            "result": result.detail,
-            "duration_s": round(time.monotonic() - started, 2),
-        }
-    )
+    if host in APPROVAL_HOSTS:
+        return request_approval(record, decision.action, host, operation)
+    return execute(record, decision.action, host, operation)
 
 
 @app.post("/webhook/alertmanager")
@@ -207,6 +355,28 @@ def actions(host: str | None = None, limit: int = 50) -> list[dict]:
     return items[: max(1, min(limit, 500))]
 
 
+@app.get("/approvals")
+def approvals() -> list[dict]:
+    """Fixes waiting for a person, oldest first (shown in Mission Control)."""
+    expire_pending()
+    return [a.public() for a in sorted(PENDING.values(), key=lambda a: a.created)]
+
+
+@app.post("/approvals/{approval_id}")
+def decide_approval(approval_id: str, body: ApprovalDecision) -> dict:
+    expire_pending()
+    approval = PENDING.pop(approval_id, None)
+    PENDING_GAUGE.set(len(PENDING))
+    if approval is None:
+        raise HTTPException(404, "no such approval waiting (already decided, or expired)")
+    if body.decision == "reject":
+        ACTIONS.labels(approval.action, approval.host, "rejected").inc()
+        return audit({**approval.record, "outcome": "rejected", "approval_id": approval.id,
+                      "decided_by": body.by, "operation": approval.operation})  # fmt: skip
+    return execute(approval.record, approval.action, approval.host, approval.operation,
+                   approval_id=approval.id, decided_by=body.by)  # fmt: skip
+
+
 @app.get("/health")
 def health() -> dict:
     return {
@@ -217,6 +387,8 @@ def health() -> dict:
         "known_hosts": sorted(KNOWN_HOSTS),
         "force_dry_run_hosts": sorted(FORCE_DRY_RUN_HOSTS),
         "live_hosts": sorted(LIVE_HOSTS),
+        "approval_hosts": sorted(APPROVAL_HOSTS),
+        "approval_ttl_s": APPROVAL_TTL_S,
     }
 
 

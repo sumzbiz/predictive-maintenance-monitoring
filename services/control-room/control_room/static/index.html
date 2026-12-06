@@ -19,7 +19,7 @@
       root.dataset.view = view === "flat" ? "flat" : "3d";
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=26">
+  <link rel="stylesheet" href="/static/style.css?v=27">
 </head>
 <body class="one-screen">
   <a class="skip" href="#panel-live">Skip to the live view</a>
@@ -115,6 +115,8 @@
         <h2 class="panel__title" id="log-title">Mission log
           <button class="tip" type="button" aria-expanded="false" aria-label="What is this?" data-tip="Every warning and every fix, written as a sentence the moment it happens. Newest at the top.">?</button>
         </h2>
+        <!-- fixes on the live site wait here for a person's approval (remediation APPROVAL_HOSTS) -->
+        <div class="approvals" id="approvals" aria-live="assertive" hidden></div>
         <ol class="events" id="events" aria-live="polite"></ol>
         <p class="empty" id="events-empty">Quiet so far. Start a test to see the AI react.</p>
       </section>
@@ -282,10 +284,10 @@
     </article>
   </template>
 
-  <script src="/static/app.js?v=26" defer></script>
+  <script src="/static/app.js?v=27" defer></script>
   <!-- three.js (MIT) is kept in static/vendor/three, so the 3D view works without internet -->
   <script type="importmap">{ "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/" } }</script>
-  <script type="module" src="/static/skymap.js?v=26"></script>
-  <script type="module" src="/static/scene3d.js?v=26"></script>
+  <script type="module" src="/static/skymap.js?v=27"></script>
+  <script type="module" src="/static/scene3d.js?v=27"></script>
 </body>
 </html>

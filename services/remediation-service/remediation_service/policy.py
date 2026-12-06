@@ -9,6 +9,8 @@ Safety model (defence in depth):
   4. COOLDOWN   - the same action on the same host at most once per COOLDOWN_SECONDS.
   5. RATE LIMIT - at most MAX_ACTIONS_PER_HOUR actions in total.
   6. DRY_RUN    - (in main.py) default ON: everything is decided and logged, nothing executed.
+  7. APPROVAL   - (in main.py) real fixes on the hosts in APPROVAL_HOSTS (the live site)
+                  wait for a person to approve them in Mission Control.
 """
 
 from __future__ import annotations
@@ -25,19 +27,60 @@ ALLOWLIST: dict[str, str] = {
 }
 
 # failure type -> action. Same mapping as the suggested_action annotations in the rules.
-# cpu_spike has no entry on purpose: the CLIENS API runs ONE worker by design (its caches
-# and the voice-key failover state live in process memory), so it cannot be scaled out and a
-# restart would not lower the load - people are notified instead.
 POLICY: dict[str, str] = {
     "disk_fill": "clean_old_logs",
     "memory_leak": "restart_container",
     "service_crash": "restart_container",
+    # CPU overload: restart the API ONLY when the load is not coming from visitors (a runaway
+    # job inside the API: a restart ends it). When the traffic itself is the cause, a restart
+    # would not lower the load and the API runs ONE worker by design (its caches and the
+    # voice-key failover state live in process memory), so it cannot be scaled out: people
+    # are notified instead. See runaway_check().
+    "cpu_spike": "restart_container",
     # The public site stops answering while the API itself is still up.
     "web_down": "restart_web",
 }
 
 # Alerts that must never trigger an automatic change.
 NOTIFY_ONLY_ALERTS = {"AnomalyDetected", "TargetDown", "PredictionsStale"}
+
+
+# A traffic surge: requests per second well above the host's usual level (its median over the
+# last 6 hours). Both conditions, so a quiet site (0.1 req/s) is not "surging" at 0.3 req/s.
+SURGE_FACTOR = 2.0
+SURGE_MIN_EXTRA = 1.0  # req/s above the usual level
+
+
+@dataclass(frozen=True)
+class Traffic:
+    """Requests per second on a host now, and its usual level (None = unknown)."""
+
+    now: float | None
+    usual: float | None
+
+
+def is_traffic_surge(traffic: Traffic) -> bool | None:
+    """True if visitors are driving the load, False if not, None if we cannot tell."""
+    if traffic.now is None or traffic.usual is None:
+        return None
+    return traffic.now > max(SURGE_FACTOR * traffic.usual, traffic.usual + SURGE_MIN_EXTRA)
+
+
+def runaway_check(traffic: Traffic | None) -> tuple[bool, str]:
+    """May a CPU overload be fixed by restarting the API? Only if it is runaway work."""
+    surge = is_traffic_surge(traffic) if traffic else None
+    if surge is None:
+        return (
+            False,
+            "cannot tell whether visitors cause the CPU load (no traffic data): notify only",
+        )
+    rates = f"{traffic.now:.2f} req/s now, usually {traffic.usual:.2f}"
+    if surge:
+        return False, (
+            f"visitors cause the CPU load ({rates}): the one-worker API cannot be scaled out, "
+            "notify only"
+        )
+    return True, f"runaway work: CPU overloaded while traffic is normal ({rates})"
 
 
 @dataclass
@@ -89,7 +132,14 @@ class Guard:
             self.recent = deque(sorted([*self.recent, ts]))
 
 
-def decide(labels: dict[str, str], status: str, known_hosts: set[str], guard: Guard) -> Decision:
+def decide(
+    labels: dict[str, str],
+    status: str,
+    known_hosts: set[str],
+    guard: Guard,
+    traffic: Traffic | None = None,
+) -> Decision:
+    """The decision for one alert. `traffic` is only used for a CPU overload."""
     action = choose_action(labels)
     host = labels.get("host", "")
     if status != "firing":
@@ -100,7 +150,14 @@ def decide(labels: dict[str, str], status: str, known_hosts: set[str], guard: Gu
         return Decision(action, "skip", "policy: notify only")
     if host not in known_hosts:
         return Decision(action, "skip", f"unknown host {host!r}")
+    if labels.get("failure_type") == "cpu_spike":
+        runaway, why = runaway_check(traffic)
+        if not runaway:
+            return Decision("notify_only", "skip", why)
     blocked = guard.check(host, action)
     if blocked:
         return Decision(action, "skip", blocked)
-    return Decision(action, "execute", f"policy: {labels.get('failure_type')} -> {action}")
+    reason = f"policy: {labels.get('failure_type')} -> {action}"
+    if labels.get("failure_type") == "cpu_spike":
+        reason += f" ({runaway_check(traffic)[1]})"
+    return Decision(action, "execute", reason)

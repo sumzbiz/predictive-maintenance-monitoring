@@ -277,6 +277,72 @@ function renderEvents(events) {
   }
 }
 
+// ---------- fixes waiting for approval (the live site) ----------
+// A real fix on the live website is never applied on its own: it waits here (and Slack is
+// told) until someone approves or rejects it, or it expires after 15 minutes.
+const deciding = new Set(); // approval ids with a click in flight
+function renderApprovals(list) {
+  const box = $("#approvals");
+  box.hidden = !list.length;
+  const ids = new Set(list.map((a) => a.id));
+  for (const old of [...box.children]) if (!ids.has(old.dataset.id)) old.remove();
+  for (const a of list) {
+    let card = box.querySelector(`[data-id="${a.id}"]`);
+    if (!card) {
+      card = document.createElement("article");
+      card.className = "approval";
+      card.dataset.id = a.id;
+      const title = document.createElement("p");
+      title.className = "approval__title";
+      const why = document.createElement("p");
+      why.className = "approval__why";
+      const row = document.createElement("div");
+      row.className = "approval__row";
+      const left = document.createElement("span");
+      left.className = "approval__left";
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "approval__yes";
+      const reject = document.createElement("button");
+      reject.type = "button";
+      reject.className = "approval__no";
+      reject.textContent = "Reject";
+      approve.addEventListener("click", () => decideApproval(a.id, "approve", card));
+      reject.addEventListener("click", () => decideApproval(a.id, "reject", card));
+      row.append(left, reject, approve);
+      card.append(title, why, row);
+      box.append(card);
+    }
+    const ask = a.ask.charAt(0).toUpperCase() + a.ask.slice(1);
+    card.querySelector(".approval__title").textContent = `${ask} on the ${a.host_name}?`;
+    const sure = a.confidence ? ` (${a.confidence} sure)` : "";
+    card.querySelector(".approval__why").textContent = `Why: ${a.why}${sure}. The live website is only changed with your approval.`;
+    card.querySelector(".approval__yes").textContent = ask;
+    const left = Math.max(0, Math.round(a.expires - Date.now() / 1000));
+    card.querySelector(".approval__left").textContent = `Expires in ${mmss(left)}`;
+    for (const b of card.querySelectorAll("button")) b.disabled = deciding.has(a.id);
+  }
+}
+async function decideApproval(id, decision, card) {
+  if (deciding.has(id)) return;
+  deciding.add(id);
+  for (const b of card.querySelectorAll("button")) b.disabled = true;
+  card.querySelector(".approval__left").textContent = decision === "approve" ? "Applying the fix..." : "Rejecting...";
+  try {
+    await getJSON(`/api/approvals/${id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    });
+    card.remove();
+    $("#approvals").hidden = !$("#approvals").children.length;
+  } catch (err) {
+    card.querySelector(".approval__left").textContent = `Could not ${decision}: ${err.message}`;
+  } finally {
+    deciding.delete(id);
+  }
+}
+
 // ---------- latest incident (T+ timeline) ----------
 function renderIncident(inc, now) {
   const box = $("#incident");
@@ -831,6 +897,7 @@ async function refreshState() {
     renderIncident(s.incident, s.time);
     renderHistory(s.history);
     renderEvents(s.events);
+    renderApprovals(s.approvals || []);
     renderDemo(s.demo);
     refreshModel(s.model.version, s.model.source);
     lastUpdate = Date.now();
