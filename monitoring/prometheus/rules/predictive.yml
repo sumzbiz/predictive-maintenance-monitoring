@@ -36,7 +36,7 @@ groups:
             in the last 15 minutes of metrics (most likely type: {{ $value | humanizePercentage }}).
           predicted_time: "within 30 minutes"
           suggested_action: >-
-            {{ if eq $labels.failure_type "disk_fill" }}clean_old_logs{{ else if eq $labels.failure_type "cpu_spike" }}notify_only - the CLIENS API runs one worker by design, so it cannot be scaled out{{ else }}restart_container{{ end }}
+            {{ if eq $labels.failure_type "disk_fill" }}clean_old_logs{{ else if eq $labels.failure_type "cpu_spike" }}restart_container if the load is not from visitors (a runaway job); notify_only if it is a traffic surge{{ else }}restart_container{{ end }}
 
       - alert: ResourceExhaustionPredicted
         # Value in SECONDS (so the templates can use humanizeDuration). failure_type is derived
@@ -124,3 +124,26 @@ groups:
           suggested_action: >-
             Retrain on data from this host (make retrain; it runs weekly anyway).
             FailurePredicted is suppressed for this host until then.
+
+      - alert: ModelDriftPersistent
+        # Drift guard v2: the data has differed from the training data for 6 hours - by its
+        # middle (median score > 4) or by its shape over the last 6 hours (PSI > 0.5, see
+        # ml_service/drift.py for why 0.5 and not the textbook 0.25). No incident lasts this long.
+        # scripts/retrain_when_due.py (every 3 h) retrains when this fires; the new model is
+        # still promoted only if it beats production. Aggregated per host, so the alert does not
+        # restart its 6 hours when the worst signal changes.
+        expr: >-
+          (max by (host) (pmims_ml_drift) > 4)
+          or on (host) (max by (host) (pmims_ml_drift_psi) > 0.5)
+        for: 6h
+        labels:
+          severity: info
+          kind: meta
+        annotations:
+          summary: "{{ $labels.host }}: the data has differed from the training data for 6 hours"
+          reason: >-
+            Drift score {{ $value | printf "%.2f" }} for 6 hours (median score above 4, or a
+            population stability index above 0.5 over the last 6 hours).
+          suggested_action: >-
+            notify_only - an automatic retrain starts within 3 hours (scripts/retrain_when_due.py);
+            the new model replaces production only if it is better.

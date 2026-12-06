@@ -187,6 +187,7 @@ def fit_bundle(frame: pd.DataFrame, cfg: TrainConfig, version: str = "dev") -> M
         threshold=cfg.threshold,
         version=version,
         reference=drift.reference_stats(normal),
+        trained_until=float(frame["timestamp"].max()),
     )
 
 

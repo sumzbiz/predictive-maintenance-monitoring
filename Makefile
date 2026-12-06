@@ -196,7 +196,7 @@ e2e: ## Failure test -> prediction -> alert -> fix -> recovery, with a report (S
 # ---------------------------------------------------------------------
 # AI - train, compare, promote only if better
 # ---------------------------------------------------------------------
-.PHONY: train retrain retrain-task retrain-task-remove notebooks experiments
+.PHONY: train retrain retrain-when-due retrain-task retrain-task-remove notebooks experiments
 MLFLOW_URI   ?= http://localhost:5000
 RETRAIN_DAYS ?= 7
 train: $(BIN)/activate ## Train + evaluate a candidate on all data (no promotion)
@@ -205,7 +205,10 @@ train: $(BIN)/activate ## Train + evaluate a candidate on all data (no promotion
 retrain: $(BIN)/activate ## Export the last RETRAIN_DAYS of CLIENS data, retrain, promote only if better
 	$(IN_REPO) RETRAIN_DAYS=$(RETRAIN_DAYS) MLFLOW_URI=$(MLFLOW_URI) bash scripts/retrain.sh
 
-retrain-task: ## Install the weekly Windows task that runs 'make retrain' (Sundays; catches up after sleep)
+retrain-when-due: $(BIN)/activate ## Retrain if a week has passed or drift persisted 6 h (the task runs this every 3 h)
+	$(IN_REPO) $(BIN)/python scripts/retrain_when_due.py
+
+retrain-task: ## Install the Windows task that runs 'make retrain-when-due' every 3 hours (catches up after sleep)
 	$(IN_REPO) powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$$(wslpath -w scripts/retrain_task.ps1)" -Install
 
 retrain-task-remove: ## Remove the weekly retrain task

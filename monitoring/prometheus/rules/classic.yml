@@ -62,4 +62,4 @@ groups:
         annotations:
           summary: "CPU on {{ $labels.host }} is {{ $value | humanizePercentage }} for 5 min"
           reason: "CPU usage above 90 % for 5 minutes"
-          suggested_action: "notify_only - the CLIENS API runs one worker by design, so it cannot be scaled out"
+          suggested_action: "restart_container if the load is not from visitors (a runaway job); notify_only if it is a traffic surge"
