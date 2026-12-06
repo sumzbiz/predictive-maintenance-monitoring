@@ -676,9 +676,9 @@ results as history (git tag `lab-final`), retrain weekly through a Windows task.
   excluded) episodes: `make copy-fixes-pause` / `copy-fixes-resume` around `make data-gen`.
 
 ### Next / blockers
-- Owner: create the heartbeat check and set `HEARTBEAT_URL`; re-register the task
-  (`make retrain-task`); decide whether to promote candidate v6 by hand.
-- Slack approve buttons: code done (Socket Mode, approver list, tested with a fake Slack);
-  the Slack app itself is waiting for the owner's own workspace (RUNBOOK §5b).
-- Dead man's switch: healthchecks.io check live and green since 6 Dec 10:40 UTC;
-  retrain task re-registered (every 3 h).
+- Done 6 Dec: heartbeat check live and green since 10:40 UTC; retrain task re-registered
+  (every 3 h); owner decided to keep v4 (candidate v6 not promoted by hand).
+- Slack approve buttons live since 6 Dec: Slack app "PMIMS approvals" in the owner's own
+  workspace (both tokens verified, Socket Mode connected, `slack_buttons: true`). Not yet
+  seen with a real live-site approval.
+- Owner: regenerate the two Slack tokens once (they passed through a chat transcript).
